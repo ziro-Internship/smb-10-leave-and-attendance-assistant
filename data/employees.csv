@@ -1,0 +1,31 @@
+﻿employee_id,employee_name,email,role,manager_id,department,joining_date,is_active
+EMP001,Aryan Maharaj,manager1@example.com,manager,,Customer Support,2022-12-31,True
+EMP002,Liam Chaudry,manager2@example.com,manager,,Engineering,2024-11-01,True
+EMP003,Pahal Balay,manager3@example.com,manager,,Engineering,2022-01-31,True
+EMP004,Tejas Kaul,manager4@example.com,manager,,Customer Support,2024-02-09,True
+EMP005,Rushil Saini,hr@example.com,HR,,Human Resources,2023-01-10,True
+EMP006,Saumya Mall,employee1@example.com,employee,EMP003,Human Resources,2026-05-27,True
+EMP007,Nathaniel Sami,employee2@example.com,employee,EMP002,Human Resources,2024-05-28,True
+EMP008,Nachiket Kale,employee3@example.com,employee,EMP001,Customer Support,2026-03-17,True
+EMP009,Harsh Chanda,employee4@example.com,employee,EMP001,Operations,2024-07-29,True
+EMP010,Jagrati Padmanabhan,employee5@example.com,employee,EMP004,Engineering,2025-07-11,True
+EMP011,Caleb Sharaf,employee6@example.com,employee,EMP001,Engineering,2025-03-29,True
+EMP012,Kritika Brar,employee7@example.com,employee,EMP002,Human Resources,2025-04-22,True
+EMP013,Janaki Handa,employee8@example.com,employee,EMP001,Operations,2025-12-15,True
+EMP014,Chakradev Kari,employee9@example.com,employee,EMP002,Customer Support,2026-03-31,True
+EMP015,Fariq Kaul,employee10@example.com,employee,EMP004,Human Resources,2026-08-24,True
+EMP016,Lajita Mall,employee11@example.com,employee,EMP004,Operations,2024-11-20,True
+EMP017,Nicholas Prabhakar,employee12@example.com,employee,EMP003,Engineering,2024-06-20,True
+EMP018,Amara Bora,employee13@example.com,employee,EMP002,Customer Support,2025-07-20,True
+EMP019,Yash Gade,employee14@example.com,employee,EMP004,Finance,2024-12-04,True
+EMP020,Anamika Kanda,employee15@example.com,employee,EMP003,Human Resources,2025-11-14,True
+EMP021,Daksh Karnik,employee16@example.com,employee,EMP002,Finance,2026-06-15,True
+EMP022,Diya Rattan,employee17@example.com,employee,EMP001,Engineering,2024-02-05,True
+EMP023,Siddharth Murty,employee18@example.com,employee,EMP004,Engineering,2023-11-12,True
+EMP024,Meghana Shanker,employee19@example.com,employee,EMP003,Finance,2023-07-26,True
+EMP025,Liam Koshy,employee20@example.com,employee,EMP003,Engineering,2026-02-16,True
+EMP026,Priya Rastogi,employee21@example.com,employee,EMP004,Operations,2024-07-01,True
+EMP027,Lakshit Upadhyay,employee22@example.com,employee,EMP001,Marketing,2025-01-21,True
+EMP028,Champak Choudhary,employee23@example.com,employee,EMP001,Operations,2023-08-11,True
+EMP029,Pahal Bhatt,employee24@example.com,employee,EMP003,Customer Support,2024-08-05,True
+EMP030,Upadhriti Wadhwa,employee25@example.com,employee,EMP003,Operations,2024-01-11,True
