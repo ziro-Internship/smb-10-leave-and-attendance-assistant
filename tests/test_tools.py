@@ -1,3 +1,5 @@
+import pytest
+from app.tools import leave_tools
 import json
 
 from app.tools.example_tool import lookup_record, send_message
@@ -39,3 +41,23 @@ def test_get_leave_balance_unknown_employee():
     assert result["employee_id"] == "EMP999"
     assert result["year"] == 2026
     assert result["leave_balances"] == []
+
+def test_load_csv_reads_records(tmp_path, monkeypatch):
+    csv_file = tmp_path / "sample.csv"
+    csv_file.write_text(
+        "employee_id,year\nEMP001,2026\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
+
+    result = leave_tools._load_csv("sample.csv")
+
+    assert result == [{"employee_id": "EMP001", "year": "2026"}]
+
+
+def test_load_csv_missing_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
+
+    with pytest.raises(FileNotFoundError):
+        leave_tools._load_csv("missing.csv")
