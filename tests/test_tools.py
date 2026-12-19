@@ -19,7 +19,7 @@ def test_send_message_is_demo_only():
     assert "(demo)" in send_message.invoke({"to": "Ravi", "text": "hello"})
 
 
-def test_get_leave_balance():
+def test_get_leave_balance_valid_employee():
     result = get_leave_balance.invoke({"employee_id": "EMP006"})
 
     assert result["employee_id"] == "EMP006"
@@ -30,7 +30,6 @@ def test_get_leave_balance():
         item for item in result["leave_balances"]
         if item["leave_type"] == "Casual"
     )
-
     assert casual_leave["remaining_days"] == 9
 
 
@@ -38,4 +37,5 @@ def test_get_leave_balance_unknown_employee():
     result = get_leave_balance.invoke({"employee_id": "EMP999"})
 
     assert result["employee_id"] == "EMP999"
+    assert result["year"] == 2026
     assert result["leave_balances"] == []
