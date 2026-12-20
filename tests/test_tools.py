@@ -4,7 +4,11 @@ import json
 
 from app.tools.example_tool import lookup_record, send_message
 from app.tools.leave_tools import get_leave_balance
-
+from app.tools.business_tools import (
+    check_holiday,
+    search_leave_policy,
+    simulate_payment,
+)
 
 def test_lookup_finds_by_city():
     hits = json.loads(lookup_record.invoke({"query": "Hyderabad"}))
@@ -61,3 +65,59 @@ def test_load_csv_missing_file(tmp_path, monkeypatch):
 
     with pytest.raises(FileNotFoundError):
         leave_tools._load_csv("missing.csv")
+
+
+def test_check_holiday_found():
+    result = check_holiday.invoke({"holiday_date": "2026-01-26"})
+
+    assert result["is_holiday"] is True
+    assert result["holiday_name"] == "Republic Day"
+
+
+def test_check_holiday_not_found():
+    result = check_holiday.invoke({"holiday_date": "2026-01-02"})
+
+    assert result["is_holiday"] is False
+
+
+def test_check_holiday_invalid_date():
+    result = check_holiday.invoke({"holiday_date": "invalid-date"})
+
+    assert "error" in result
+
+
+def test_search_leave_policy_found():
+    result = search_leave_policy.invoke({"query": "Casual"})
+
+    assert len(result) == 1
+    assert result[0]["leave_type"] == "Casual"
+    assert result[0]["annual_limit"] == 12
+    assert result[0]["requires_approval"] is True
+
+
+def test_search_leave_policy_empty_query():
+    result = search_leave_policy.invoke({"query": "  "})
+
+    assert result == []
+
+
+def test_simulate_payment_success():
+    result = simulate_payment.invoke({
+        "employee_id": "EMP001",
+        "amount": 1500,
+        "description": "Demo salary adjustment",
+    })
+
+    assert result["status"] == "simulation_only"
+    assert result["amount"] == 1500
+    assert "No real money was transferred" in result["message"]
+
+
+def test_simulate_payment_invalid_amount():
+    result = simulate_payment.invoke({
+        "employee_id": "EMP001",
+        "amount": -100,
+        "description": "Demo payment",
+    })
+
+    assert "error" in result
