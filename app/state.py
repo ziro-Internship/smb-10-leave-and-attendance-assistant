@@ -11,3 +11,4 @@ class AgentState(TypedDict, total=False):
     pending_action: dict[str, Any] | None
     approved: bool
     approval_denied: bool
+    structured_response: dict[str, Any] | None

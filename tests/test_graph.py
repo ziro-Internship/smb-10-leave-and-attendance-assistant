@@ -1,4 +1,4 @@
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from app.graph import build_graph
 from app.llm import OfflineLLM
@@ -29,3 +29,20 @@ def test_risky_tool_waits_for_approval():
 def test_plain_question_gets_an_answer():
     out = run(build_graph(OfflineLLM()), "t3", "hello")
     assert out["messages"][-1].content
+
+def test_structured_response_parses_valid_json():
+    class JsonLLM(OfflineLLM):
+        def invoke(self, messages):
+            return AIMessage(
+                content=(
+                    '{"status":"success",'
+                    '"message":"Leave balance retrieved",'
+                    '"data":{"remaining_days":9}}'
+                )
+            )
+
+    out = run(build_graph(JsonLLM()), "t4", "check my leave balance")
+
+    assert out["structured_response"]["status"] == "success"
+    assert out["structured_response"]["message"] == "Leave balance retrieved"
+    assert out["structured_response"]["data"]["remaining_days"] == 9

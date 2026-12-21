@@ -51,6 +51,15 @@ def chat(body: ChatIn):
     return {
         "reply": out["messages"][-1].content,
         "pending_action": pending_action,
+        "structured_response": (
+            {
+                "status": "pending_approval",
+                "message": "This action requires human approval.",
+                "data": pending_action,
+            }
+            if pending_action
+            else out.get("structured_response")
+        ),
     }
 
 
@@ -73,6 +82,11 @@ def approve(body: ApproveIn):
         return {
             "reply": "Okay, I won't do that.",
             "pending_action": None,
+            "structured_response": {
+                "status": "info",
+                "message": "The requested action was rejected.",
+                "data": None,
+            },
         }
 
     # Return the actual tool result after approval.
@@ -93,4 +107,5 @@ def approve(body: ApproveIn):
     return {
         "reply": reply,
         "pending_action": out.get("pending_action"),
+        "structured_response": out.get("structured_response"),
     }

@@ -6,8 +6,11 @@ a tiny rule-based stand-in so the graph, tests and evals work with no API key.
 import os
 import re
 import uuid
+from typing import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.output_parsers import PydanticOutputParser
+from pydantic import BaseModel, Field
 
 
 class OfflineLLM:
@@ -29,6 +32,30 @@ class OfflineLLM:
         if sent:
             return _call("send_message", {"to": sent.group(1), "text": sent.group(2).strip()})
         return AIMessage(content="I can look up records ('find <name or city>') or send a message ('send <name>: <text>').")
+
+class AgentResponse(BaseModel):
+    """Structured response returned by the Leave and Attendance Assistant."""
+
+    status: Literal[
+        "success",
+        "error",
+        "pending_approval",
+        "info",
+    ] = Field(description="Status of the assistant's response")
+
+    message: str = Field(
+        description="A clear response written in simple English"
+    )
+
+    data: dict | list | None = Field(
+        default=None,
+        description="Optional structured information from a tool",
+    )
+
+
+response_parser = PydanticOutputParser(
+    pydantic_object=AgentResponse
+)
 
 
 def _call(name: str, args: dict) -> AIMessage:

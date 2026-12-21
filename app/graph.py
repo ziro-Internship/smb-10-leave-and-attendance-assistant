@@ -9,7 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 
-from app.llm import get_llm
+from app.llm import AgentResponse, get_llm, response_parser
 from app.state import AgentState
 from app.tools import NEEDS_APPROVAL, TOOLS
 
@@ -22,9 +22,17 @@ SYSTEM_PROMPT = (
 def build_graph(llm=None, checkpointer=None):
     model = (llm or get_llm()).bind_tools(TOOLS)
 
+    structured_prompt = (
+        SYSTEM_PROMPT
+        + "\n\nFor every final response, return only valid JSON "
+        "matching these instructions:\n"
+        + response_parser.get_format_instructions()
+        + "\nDo not use JSON for tool calls."
+    )
+
     def agent(state: AgentState):
         reply = model.invoke(
-            [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
+            [SystemMessage(content=structured_prompt), *state["messages"]]
         )
         return {"messages": [reply]}
 
@@ -34,7 +42,22 @@ def build_graph(llm=None, checkpointer=None):
         if isinstance(last, AIMessage) and last.tool_calls:
             return "approval"
 
-        return END
+        return "format_response"
+
+    def format_response(state: AgentState):
+        last = state["messages"][-1]
+        content = last.content if isinstance(last, AIMessage) else str(last.content)
+
+        try:
+            parsed = response_parser.parse(str(content))
+            structured = parsed.model_dump()
+        except Exception:
+            structured = AgentResponse(
+                status="info",
+                message=str(content),
+            ).model_dump()
+
+        return {"structured_response": structured}
 
     def approval(state: AgentState):
         calls = state["messages"][-1].tool_calls
@@ -44,7 +67,6 @@ def build_graph(llm=None, checkpointer=None):
             if call["name"] in NEEDS_APPROVAL
         ]
 
-        # Support manual approval through graph.update_state().
         if state.get("approved"):
             return {
                 "pending_action": None,
@@ -96,6 +118,7 @@ def build_graph(llm=None, checkpointer=None):
     graph_builder = StateGraph(AgentState)
 
     graph_builder.add_node("agent", agent)
+    graph_builder.add_node("format_response", format_response)
     graph_builder.add_node("approval", approval)
     graph_builder.add_node("wait_for_approval", wait_for_approval)
     graph_builder.add_node("tools", ToolNode(TOOLS))
@@ -105,8 +128,10 @@ def build_graph(llm=None, checkpointer=None):
     graph_builder.add_conditional_edges(
         "agent",
         after_agent,
-        ["approval", END],
+        ["approval", "format_response"],
     )
+
+    graph_builder.add_edge("format_response", END)
 
     graph_builder.add_conditional_edges(
         "approval",
