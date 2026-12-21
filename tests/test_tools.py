@@ -95,10 +95,18 @@ def test_search_leave_policy_found():
     assert result[0]["requires_approval"] is True
 
 
-def test_search_leave_policy_empty_query():
-    result = search_leave_policy.invoke({"query": "  "})
+def test_search_leave_policy_no_matches():
+    result = search_leave_policy.invoke({
+        "query": "NonexistentPolicy123"
+    })
 
-    assert result == []
+    assert result == [
+        {"message": "No matching leave policies found."}
+    ]
+
+
+def test_search_leave_policy_empty_query():
+    assert search_leave_policy.invoke({"query": "   "}) == []
 
 
 def test_simulate_payment_success():
@@ -121,3 +129,9 @@ def test_simulate_payment_invalid_amount():
     })
 
     assert "error" in result
+
+def test_search_leave_policy_full_leave_type():
+    result = search_leave_policy.invoke({"query": "Casual Leave"})
+
+    assert len(result) == 1
+    assert result[0]["leave_type"] == "Casual"

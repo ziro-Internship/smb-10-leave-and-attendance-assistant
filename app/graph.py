@@ -20,19 +20,12 @@ SYSTEM_PROMPT = (
 
 
 def build_graph(llm=None, checkpointer=None):
-    model = (llm or get_llm()).bind_tools(TOOLS)
-
-    structured_prompt = (
-        SYSTEM_PROMPT
-        + "\n\nFor every final response, return only valid JSON "
-        "matching these instructions:\n"
-        + response_parser.get_format_instructions()
-        + "\nDo not use JSON for tool calls."
-    )
+    base_model = llm or get_llm()
+    model = base_model.bind_tools(TOOLS)
 
     def agent(state: AgentState):
         reply = model.invoke(
-            [SystemMessage(content=structured_prompt), *state["messages"]]
+            [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
         )
         return {"messages": [reply]}
 
@@ -45,17 +38,41 @@ def build_graph(llm=None, checkpointer=None):
         return "format_response"
 
     def format_response(state: AgentState):
+        if state.get("pending_action") or state.get("approval_denied"):
+            return {}
+
         last = state["messages"][-1]
-        content = last.content if isinstance(last, AIMessage) else str(last.content)
+        prior_content = (
+            last.content if isinstance(last, AIMessage) else str(last.content)
+        )
+
+        structured_prompt = (
+            SYSTEM_PROMPT
+            + "\n\nProduce the final response as valid JSON matching these instructions:\n"
+            + response_parser.get_format_instructions()
+        )
+
+        final_model = base_model
+        try:
+            final_reply = final_model.invoke(
+                [SystemMessage(content=structured_prompt), *state["messages"]]
+            )
+            content = str(final_reply.content)
+        except Exception:
+            content = str(prior_content)
 
         try:
             parsed = response_parser.parse(str(content))
             structured = parsed.model_dump()
         except Exception:
-            structured = AgentResponse(
-                status="info",
-                message=str(content),
-            ).model_dump()
+            try:
+                parsed = response_parser.parse(str(prior_content))
+                structured = parsed.model_dump()
+            except Exception:
+                structured = AgentResponse(
+                    status="info",
+                    message=str(content),
+                ).model_dump()
 
         return {"structured_response": structured}
 

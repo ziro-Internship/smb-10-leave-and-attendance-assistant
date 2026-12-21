@@ -46,6 +46,11 @@ def search_leave_policy(query: str) -> list[dict]:
     policies = _load_csv("leave_policies.csv")
     results = []
 
+    search_terms = [
+        term for term in query.split()
+        if term not in {"leave", "policy"}
+    ]
+
     for policy in policies:
         searchable_text = " ".join([
             policy["policy_id"],
@@ -53,7 +58,13 @@ def search_leave_policy(query: str) -> list[dict]:
             policy["description"],
         ]).lower()
 
-        if query in searchable_text:
+        if (
+            query in searchable_text
+            or (
+                search_terms
+                and all(term in searchable_text for term in search_terms)
+            )
+        ):
             results.append({
                 "policy_id": policy["policy_id"],
                 "leave_type": policy["leave_type"],
@@ -63,6 +74,9 @@ def search_leave_policy(query: str) -> list[dict]:
                 ),
                 "description": policy["description"],
             })
+
+    if not results:
+        return [{"message": "No matching leave policies found."}]
 
     return results
 
