@@ -1,4 +1,3 @@
-
 """The agent graph with human approval for risky tools."""
 
 from pathlib import Path
@@ -84,16 +83,28 @@ def build_graph(llm=None, checkpointer=None):
             if call["name"] in NEEDS_APPROVAL
         ]
 
-        if state.get("approved"):
-            return {
-                "pending_action": None,
-                "approved": False,
-                "approval_denied": False,
-            }
-
         if risky:
+            # If there are multiple calls, disclose the entire batch.
+            # Approval of the batch authorizes all calls in that message.
+            if len(calls) > 1:
+                pending_action = {
+                    "id": "approval_batch",
+                    "name": "multiple_tool_calls",
+                    "args": {
+                        "actions": [
+                            {
+                                "name": call["name"],
+                                "args": call["args"],
+                            }
+                            for call in calls
+                        ]
+                    },
+                }
+            else:
+                pending_action = risky[0]
+
             return {
-                "pending_action": risky[0],
+                "pending_action": pending_action,
                 "approval_denied": False,
             }
 

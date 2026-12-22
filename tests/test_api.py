@@ -14,3 +14,28 @@ def test_chat_and_approve():
     assert r["pending_action"]["name"] == "send_message"
     r = client.post("/approve", json={"thread_id": "api1", "approve": True}).json()
     assert "(demo) message to Asha" in r["reply"]
+
+
+def test_chat_and_reject():
+    r = client.post(
+        "/chat",
+        json={
+            "thread_id": "api_reject_1",
+            "message": "send Ravi: your order is ready",
+        },
+    ).json()
+
+    assert r["pending_action"]["name"] == "send_message"
+
+    r = client.post(
+        "/approve",
+        json={
+            "thread_id": "api_reject_1",
+            "approve": False,
+        },
+    ).json()
+
+    assert r["pending_action"] is None
+    assert r["structured_response"]["status"] == "info"
+    assert "rejected" in r["structured_response"]["message"].lower()
+    assert r["reply"] == "Okay, I won't do that."
