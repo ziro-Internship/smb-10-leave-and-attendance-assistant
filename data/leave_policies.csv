@@ -1,4 +1,4 @@
-﻿policy_id,leave_type,annual_limit,requires_approval,description
-POL001,Casual,12,True,Personal work and short breaks.
-POL002,Sick,10,True,Leave for illness or medical recovery.
-POL003,Earned,15,True,Planned leave earned through service.
+﻿policy_id,leave_type,annual_limit,requires_approval,description,sandwich_rule,max_consecutive,notice_days,carry_forward_max
+POL001,Casual,12,True,Personal work and short breaks.,True,3,2,0
+POL002,Sick,10,True,Leave for illness or medical recovery.,False,5,0,0
+POL003,Earned,15,True,Planned leave earned through service.,True,15,7,30

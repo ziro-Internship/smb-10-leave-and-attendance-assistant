@@ -1,4 +1,3 @@
-
 """Leave-related tools for the Leave and Attendance Assistant."""
 
 import csv

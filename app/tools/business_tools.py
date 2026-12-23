@@ -1,4 +1,4 @@
-"""Additional business tools for the Leave and Attendance Assistant (Day 7)."""
+"""Additional business tools for the Leave and Attendance Assistant."""
 
 from datetime import date
 
@@ -32,6 +32,44 @@ def check_holiday(holiday_date: str) -> dict:
         "holiday_date": holiday_date,
         "message": "No company holiday found for this date.",
     }
+
+
+@tool
+def search_holidays(query: str) -> list[dict]:
+    """Search the company holiday calendar by holiday name, date, or description."""
+
+    query = query.strip().lower()
+
+    if not query:
+        return []
+
+    holidays = _load_csv("holidays.csv")
+    results = []
+
+    search_terms = query.split()
+
+    for holiday in holidays:
+        searchable_text = " ".join([
+            holiday["holiday_id"],
+            holiday["holiday_name"],
+            holiday["holiday_date"],
+            holiday["description"],
+        ]).lower()
+
+        if query in searchable_text or all(
+            term in searchable_text for term in search_terms
+        ):
+            results.append({
+                "holiday_id": holiday["holiday_id"],
+                "holiday_name": holiday["holiday_name"],
+                "holiday_date": holiday["holiday_date"],
+                "description": holiday["description"],
+            })
+
+    if not results:
+        return [{"message": "No matching company holidays found."}]
+
+    return results
 
 
 @tool
@@ -73,13 +111,18 @@ def search_leave_policy(query: str) -> list[dict]:
                     policy["requires_approval"].lower() == "true"
                 ),
                 "description": policy["description"],
+                "sandwich_rule": (
+                    policy["sandwich_rule"].lower() == "true"
+                ),
+                "max_consecutive": int(policy["max_consecutive"]),
+                "notice_days": int(policy["notice_days"]),
+                "carry_forward_max": int(policy["carry_forward_max"]),
             })
 
     if not results:
         return [{"message": "No matching leave policies found."}]
 
     return results
-
 
 @tool
 def simulate_payment(

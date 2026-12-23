@@ -4,6 +4,7 @@ from app.tools.example_tool import lookup_record, send_message
 from app.tools.leave_tools import get_leave_balance
 from app.tools.business_tools import (
     check_holiday,
+    search_holidays,
     search_leave_policy,
     simulate_payment,
 )
@@ -13,6 +14,7 @@ TOOLS = [
     send_message,
     get_leave_balance,
     check_holiday,
+    search_holidays,
     search_leave_policy,
     simulate_payment,
 ]
