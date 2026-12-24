@@ -1,8 +1,9 @@
-"""The agent graph with human approval for risky tools."""
+"""The agent graph with human approval for risky tools and leave requests."""
 
+import json
 from pathlib import Path
 
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
@@ -11,6 +12,11 @@ from langgraph.types import interrupt
 from app.llm import AgentResponse, get_llm, response_parser
 from app.state import AgentState
 from app.tools import NEEDS_APPROVAL, TOOLS
+from app.tools.leave_tools import (
+    record_leave,
+    reject_leave_request,
+    request_manager_approval,
+)
 
 
 SYSTEM_PROMPT = (
@@ -18,9 +24,19 @@ SYSTEM_PROMPT = (
 ).read_text(encoding="utf-8")
 
 
+# The LLM must never call record_leave directly.
+MODEL_TOOLS = [
+    tool for tool in TOOLS
+    if tool.name != "record_leave"
+]
+
+# ToolNode also excludes record_leave. The graph calls it only after approval.
+EXECUTABLE_TOOLS = MODEL_TOOLS
+
+
 def build_graph(llm=None, checkpointer=None):
     base_model = llm or get_llm()
-    model = base_model.bind_tools(TOOLS)
+    model = base_model.bind_tools(MODEL_TOOLS)
 
     def agent(state: AgentState):
         reply = model.invoke(
@@ -32,6 +48,14 @@ def build_graph(llm=None, checkpointer=None):
         last = state["messages"][-1]
 
         if isinstance(last, AIMessage) and last.tool_calls:
+            names = [call["name"] for call in last.tool_calls]
+
+            if "request_manager_approval" in names:
+                return "leave_request"
+
+            if "record_leave" in names:
+                return "blocked_leave_record"
+
             return "approval"
 
         return "format_response"
@@ -41,9 +65,7 @@ def build_graph(llm=None, checkpointer=None):
             return {}
 
         last = state["messages"][-1]
-        prior_content = (
-            last.content if isinstance(last, AIMessage) else str(last.content)
-        )
+        prior_content = str(last.content)
 
         structured_prompt = (
             SYSTEM_PROMPT
@@ -51,29 +73,181 @@ def build_graph(llm=None, checkpointer=None):
             + response_parser.get_format_instructions()
         )
 
-        final_model = base_model
         try:
-            final_reply = final_model.invoke(
+            final_reply = base_model.invoke(
                 [SystemMessage(content=structured_prompt), *state["messages"]]
             )
             content = str(final_reply.content)
         except Exception:
-            content = str(prior_content)
+            content = prior_content
 
         try:
-            parsed = response_parser.parse(str(content))
+            parsed = response_parser.parse(content)
             structured = parsed.model_dump()
         except Exception:
             try:
-                parsed = response_parser.parse(str(prior_content))
+                parsed = response_parser.parse(prior_content)
                 structured = parsed.model_dump()
             except Exception:
                 structured = AgentResponse(
                     status="info",
-                    message=str(content),
+                    message=content,
                 ).model_dump()
 
         return {"structured_response": structured}
+
+    # ---------------- Leave request workflow ----------------
+
+    def leave_request(state: AgentState):
+        """Create a Pending request before asking for human approval."""
+
+        calls = state["messages"][-1].tool_calls
+
+        if len(calls) != 1:
+            messages = [
+                ToolMessage(
+                    content=json.dumps({
+                        "error": (
+                            "Submit a leave request separately. "
+                            "Mixed tool calls are not allowed."
+                        )
+                    }),
+                    tool_call_id=call["id"],
+                )
+                for call in calls
+            ]
+            return {
+                "messages": messages,
+                "pending_action": None,
+            }
+
+        call = calls[0]
+
+        if call["name"] != "request_manager_approval":
+            return {
+                "messages": [
+                    ToolMessage(
+                        content='{"error": "Invalid leave approval action."}',
+                        tool_call_id=call["id"],
+                    )
+                ],
+                "pending_action": None,
+            }
+
+        result = request_manager_approval.invoke(call["args"])
+
+        if result.get("status") != "pending_approval":
+            return {
+                "messages": [
+                    ToolMessage(
+                        content=json.dumps(result, default=str),
+                        tool_call_id=call["id"],
+                    )
+                ],
+                "pending_action": None,
+            }
+
+        return {
+            "pending_action": {
+                "type": "leave_approval",
+                "tool_call_id": call["id"],
+                "request_id": result["request_id"],
+                "employee_id": result["employee_id"],
+                "leave_type": result["leave_type"],
+                "leave_days": result["leave_days"],
+                "approver_id": result["approver_id"],
+                "approval_route": result["approval_route"],
+            },
+            "approval_denied": False,
+        }
+
+    def wait_for_leave_approval(state: AgentState):
+        """Pause until a valid human approval decision is received."""
+
+        decision = interrupt({
+            "type": "leave_approval_required",
+            "action": state["pending_action"],
+        })
+
+        if decision not in ("approve", "reject"):
+            raise ValueError(
+                "Invalid approval decision. Use 'approve' or 'reject'."
+            )
+
+        if decision == "reject":
+            return {
+                "approved": False,
+                "approval_denied": True,
+            }
+
+        return {
+            "approved": True,
+            "approval_denied": False,
+        }
+
+    def after_leave_approval(state: AgentState):
+        if state.get("approved"):
+            return "finalize_leave"
+
+        return "reject_leave"
+
+    def finalize_leave(state: AgentState):
+        """Record leave only after the human approval interrupt resumes."""
+
+        action = state["pending_action"]
+        result = record_leave.invoke({
+            "request_id": action["request_id"],
+        })
+
+        return {
+            "messages": [
+                ToolMessage(
+                    content=json.dumps(result, default=str),
+                    tool_call_id=action["tool_call_id"],
+                )
+            ],
+            "pending_action": None,
+            "approved": False,
+            "approval_denied": False,
+        }
+
+    def reject_leave(state: AgentState):
+        """Reject the pending request without changing its balance."""
+
+        action = state["pending_action"]
+        result = reject_leave_request(action["request_id"])
+
+        return {
+            "messages": [
+                ToolMessage(
+                    content=json.dumps(result, default=str),
+                    tool_call_id=action["tool_call_id"],
+                )
+            ],
+            "pending_action": None,
+            "approved": False,
+            "approval_denied": False,
+        }
+
+    def blocked_leave_record(state: AgentState):
+        """Block direct attempts to call record_leave."""
+
+        calls = state["messages"][-1].tool_calls
+
+        return {
+            "messages": [
+                ToolMessage(
+                    content=(
+                        '{"error": "Leave recording is only permitted '
+                        'after the human approval workflow."}'
+                    ),
+                    tool_call_id=call["id"],
+                )
+                for call in calls
+            ]
+        }
+
+    # ---------------- Existing general approval workflow ----------------
 
     def approval(state: AgentState):
         calls = state["messages"][-1].tool_calls
@@ -84,8 +258,6 @@ def build_graph(llm=None, checkpointer=None):
         ]
 
         if risky:
-            # If there are multiple calls, disclose the entire batch.
-            # Approval of the batch authorizes all calls in that message.
             if len(calls) > 1:
                 pending_action = {
                     "id": "approval_batch",
@@ -125,7 +297,12 @@ def build_graph(llm=None, checkpointer=None):
             "action": state["pending_action"],
         })
 
-        if decision != "approve":
+        if decision not in ("approve", "reject"):
+            raise ValueError(
+                "Invalid approval decision. Use 'approve' or 'reject'."
+            )
+
+        if decision == "reject":
             return {
                 "pending_action": None,
                 "approval_denied": True,
@@ -143,20 +320,36 @@ def build_graph(llm=None, checkpointer=None):
 
         return "tools"
 
+    # ---------------- Graph construction ----------------
+
     graph_builder = StateGraph(AgentState)
 
     graph_builder.add_node("agent", agent)
     graph_builder.add_node("format_response", format_response)
     graph_builder.add_node("approval", approval)
     graph_builder.add_node("wait_for_approval", wait_for_approval)
-    graph_builder.add_node("tools", ToolNode(TOOLS))
+    graph_builder.add_node("tools", ToolNode(EXECUTABLE_TOOLS))
+
+    graph_builder.add_node("leave_request", leave_request)
+    graph_builder.add_node(
+        "wait_for_leave_approval",
+        wait_for_leave_approval,
+    )
+    graph_builder.add_node("finalize_leave", finalize_leave)
+    graph_builder.add_node("reject_leave", reject_leave)
+    graph_builder.add_node("blocked_leave_record", blocked_leave_record)
 
     graph_builder.add_edge(START, "agent")
 
     graph_builder.add_conditional_edges(
         "agent",
         after_agent,
-        ["approval", "format_response"],
+        [
+            "approval",
+            "format_response",
+            "leave_request",
+            "blocked_leave_record",
+        ],
     )
 
     graph_builder.add_edge("format_response", END)
@@ -174,6 +367,26 @@ def build_graph(llm=None, checkpointer=None):
     )
 
     graph_builder.add_edge("tools", "agent")
+
+    graph_builder.add_conditional_edges(
+        "leave_request",
+        lambda state: (
+            "wait_for_leave_approval"
+            if state.get("pending_action")
+            else "agent"
+        ),
+        ["wait_for_leave_approval", "agent"],
+    )
+
+    graph_builder.add_conditional_edges(
+        "wait_for_leave_approval",
+        after_leave_approval,
+        ["finalize_leave", "reject_leave"],
+    )
+
+    graph_builder.add_edge("finalize_leave", "agent")
+    graph_builder.add_edge("reject_leave", "agent")
+    graph_builder.add_edge("blocked_leave_record", "agent")
 
     return graph_builder.compile(
         checkpointer=checkpointer or MemorySaver()

@@ -1,7 +1,13 @@
-import pytest
-from app.tools import leave_tools
+import csv
 import json
+import pytest
 
+import app.tools.leave_tools as leave_tools
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
+
+from app.graph import build_graph
 from app.tools.example_tool import lookup_record, send_message
 from app.tools.leave_tools import get_leave_balance
 from app.tools.business_tools import (
@@ -9,6 +15,7 @@ from app.tools.business_tools import (
     search_leave_policy,
     simulate_payment,
 )
+
 
 def test_lookup_finds_by_city():
     hits = json.loads(lookup_record.invoke({"query": "Hyderabad"}))
@@ -25,7 +32,25 @@ def test_send_message_is_demo_only():
     assert "(demo)" in send_message.invoke({"to": "Ravi", "text": "hello"})
 
 
-def test_get_leave_balance_valid_employee():
+def test_get_leave_balance_valid_employee(tmp_path, monkeypatch):
+    (tmp_path / "leave_balances.csv").write_text(
+        "employee_id,policy_id,year,total_days,used_days,remaining_days\n"
+        "EMP006,POL001,2026,12,3,9\n"
+        "EMP006,POL002,2026,10,0,10\n"
+        "EMP006,POL003,2026,15,0,15\n",
+        encoding="utf-8",
+    )
+
+    (tmp_path / "leave_policies.csv").write_text(
+        "policy_id,leave_type\n"
+        "POL001,Casual\n"
+        "POL002,Sick\n"
+        "POL003,Earned\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
+
     result = get_leave_balance.invoke({"employee_id": "EMP006"})
 
     assert result["employee_id"] == "EMP006"
@@ -45,6 +70,7 @@ def test_get_leave_balance_unknown_employee():
     assert result["employee_id"] == "EMP999"
     assert result["year"] == 2026
     assert result["leave_balances"] == []
+
 
 def test_load_csv_reads_records(tmp_path, monkeypatch):
     csv_file = tmp_path / "sample.csv"
@@ -130,8 +156,419 @@ def test_simulate_payment_invalid_amount():
 
     assert "error" in result
 
+
 def test_search_leave_policy_full_leave_type():
     result = search_leave_policy.invoke({"query": "Casual Leave"})
 
     assert len(result) == 1
     assert result[0]["leave_type"] == "Casual"
+
+
+def write_test_csv(directory, filename, fieldnames, rows):
+    """Create an isolated CSV file for Day 11 tests."""
+    path = directory / filename
+
+    with path.open("w", encoding="utf-8-sig", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def setup_day11_test_data(monkeypatch, tmp_path):
+    """Set up isolated employee, policy, balance, and request records."""
+    monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
+
+    write_test_csv(
+        tmp_path,
+        "employees.csv",
+        [
+            "employee_id", "employee_name", "email", "role",
+            "manager_id", "department", "joining_date", "is_active",
+        ],
+        [
+            {
+                "employee_id": "EMPTEST",
+                "employee_name": "Test Employee",
+                "email": "employee@test.com",
+                "role": "Employee",
+                "manager_id": "MGRTEST",
+                "department": "Testing",
+                "joining_date": "2024-01-01",
+                "is_active": "true",
+            },
+            {
+                "employee_id": "MGRTEST",
+                "employee_name": "Test Manager",
+                "email": "manager@test.com",
+                "role": "Manager",
+                "manager_id": "",
+                "department": "Testing",
+                "joining_date": "2020-01-01",
+                "is_active": "true",
+            },
+            {
+                "employee_id": "HRTEST",
+                "employee_name": "Test HR",
+                "email": "hr@test.com",
+                "role": "HR",
+                "manager_id": "",
+                "department": "HR",
+                "joining_date": "2020-01-01",
+                "is_active": "true",
+            },
+        ],
+    )
+
+    write_test_csv(
+        tmp_path,
+        "leave_policies.csv",
+        [
+            "policy_id", "leave_type", "requires_approval",
+            "notice_days", "sandwich_rule", "max_consecutive",
+        ],
+        [
+            {
+                "policy_id": "POLTEST",
+                "leave_type": "Casual",
+                "requires_approval": "true",
+                "notice_days": "2",
+                "sandwich_rule": "true",
+                "max_consecutive": "3",
+            },
+        ],
+    )
+
+    write_test_csv(
+        tmp_path,
+        "leave_balances.csv",
+        [
+            "employee_id", "policy_id", "year",
+            "total_days", "used_days", "remaining_days",
+        ],
+        [
+            {
+                "employee_id": "EMPTEST",
+                "policy_id": "POLTEST",
+                "year": "2026",
+                "total_days": "12",
+                "used_days": "2",
+                "remaining_days": "10",
+            },
+        ],
+    )
+
+    write_test_csv(
+        tmp_path,
+        "leave_requests.csv",
+        [
+            "request_id", "employee_id", "policy_id",
+            "start_date", "end_date", "leave_days", "reason",
+            "status", "manager_id", "applied_at", "decision_at",
+        ],
+        [],
+    )
+
+    write_test_csv(
+        tmp_path,
+        "holidays.csv",
+        ["holiday_date"],
+        [],
+    )
+
+
+def test_check_leave_rules_calculates_days_in_python(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    result = leave_tools.check_leave_rules.invoke({
+        "employee_id": "EMPTEST",
+        "leave_type": "Casual",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-29",
+        "reason": "Personal work",
+    })
+
+    assert result["valid"] is True
+    assert result["leave_days"] == 2
+    assert result["remaining_days"] == 10
+    assert result["manager_id"] == "MGRTEST"
+    assert result["approval_route"] == "MANAGER"
+
+
+def test_leave_request_rejects_reversed_dates(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    result = leave_tools.check_leave_rules.invoke({
+        "employee_id": "EMPTEST",
+        "leave_type": "Casual",
+        "start_date": "2026-12-29",
+        "end_date": "2026-12-28",
+        "reason": "Personal work",
+    })
+
+    assert result["valid"] is False
+    assert any(
+        "earlier than start date" in error
+        for error in result["errors"]
+    )
+
+
+def test_leave_request_rejects_unknown_employee(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    result = leave_tools.check_leave_rules.invoke({
+        "employee_id": "UNKNOWN",
+        "leave_type": "Casual",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-29",
+        "reason": "Personal work",
+    })
+
+    assert result["valid"] is False
+    assert "Employee ID does not exist." in result["errors"]
+
+
+def test_past_leave_request_routes_to_hr(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    result = leave_tools.check_leave_rules.invoke({
+        "employee_id": "EMPTEST",
+        "leave_type": "Casual",
+        "start_date": "2026-12-20",
+        "end_date": "2026-12-21",
+        "reason": "Past leave correction",
+    })
+
+    assert result["valid"] is True
+    assert result["approval_route"] == "HR"
+    assert result["manager_id"] == "HRTEST"
+    assert result["requires_hr_approval"] is True
+
+
+def test_leave_request_is_pending_before_approval(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    result = leave_tools.request_manager_approval.invoke({
+        "employee_id": "EMPTEST",
+        "leave_type": "Casual",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-29",
+        "reason": "Personal work",
+    })
+
+    assert result["status"] == "pending_approval"
+    assert result["approver_id"] == "MGRTEST"
+
+    requests = leave_tools._load_csv("leave_requests.csv")
+    balances = leave_tools._load_csv("leave_balances.csv")
+
+    assert len(requests) == 1
+    assert requests[0]["status"] == "Pending"
+    assert balances[0]["used_days"] == "2"
+    assert balances[0]["remaining_days"] == "10"
+
+
+def test_approved_leave_updates_balance(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    pending = leave_tools.request_manager_approval.invoke({
+        "employee_id": "EMPTEST",
+        "leave_type": "Casual",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-29",
+        "reason": "Personal work",
+    })
+
+    result = leave_tools.record_leave.invoke({
+        "request_id": pending["request_id"],
+    })
+
+    assert result["status"] == "success"
+    assert result["leave_days"] == 2
+    assert result["remaining_days"] == 8
+
+    requests = leave_tools._load_csv("leave_requests.csv")
+    balances = leave_tools._load_csv("leave_balances.csv")
+
+    assert requests[0]["status"] == "Approved"
+    assert balances[0]["used_days"] == "4"
+    assert balances[0]["remaining_days"] == "8"
+
+
+def test_rejected_leave_does_not_update_balance(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    pending = leave_tools.request_manager_approval.invoke({
+        "employee_id": "EMPTEST",
+        "leave_type": "Casual",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-29",
+        "reason": "Personal work",
+    })
+
+    result = leave_tools.reject_leave_request(
+        pending["request_id"]
+    )
+
+    assert result["status"] == "rejected"
+
+    requests = leave_tools._load_csv("leave_requests.csv")
+    balances = leave_tools._load_csv("leave_balances.csv")
+
+    assert requests[0]["status"] == "Rejected"
+    assert balances[0]["used_days"] == "2"
+    assert balances[0]["remaining_days"] == "10"
+
+
+def test_approved_request_cannot_be_recorded_twice(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    pending = leave_tools.request_manager_approval.invoke({
+        "employee_id": "EMPTEST",
+        "leave_type": "Casual",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-29",
+        "reason": "Personal work",
+    })
+
+    request_id = pending["request_id"]
+
+    first_result = leave_tools.record_leave.invoke({
+        "request_id": request_id,
+    })
+
+    second_result = leave_tools.record_leave.invoke({
+        "request_id": request_id,
+    })
+
+    assert first_result["status"] == "success"
+    assert "error" in second_result
+
+    balances = leave_tools._load_csv("leave_balances.csv")
+
+    assert balances[0]["used_days"] == "4"
+    assert balances[0]["remaining_days"] == "8"
+
+
+class LeaveRequestLLM:
+    """Fake LLM that requests leave approval, then returns a final response."""
+
+    def bind_tools(self, tools):
+        self.tool_names = [tool.name for tool in tools]
+        return self
+
+    def invoke(self, messages):
+        if any(isinstance(message, ToolMessage) for message in messages):
+            return AIMessage(
+                content=(
+                    '{"status":"success",'
+                    '"message":"Leave request workflow completed",'
+                    '"data":{}}'
+                )
+            )
+
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "request_manager_approval",
+                    "args": {
+                        "employee_id": "EMPTEST",
+                        "leave_type": "Casual",
+                        "start_date": "2026-12-28",
+                        "end_date": "2026-12-29",
+                        "reason": "Personal work",
+                    },
+                    "id": "leave_call_1",
+                }
+            ],
+        )
+
+
+def test_graph_pauses_and_records_leave_after_approval(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    llm = LeaveRequestLLM()
+    graph = build_graph(llm)
+
+    config = {"configurable": {"thread_id": "leave-approval-test"}}
+
+    out = graph.invoke(
+        {"messages": [HumanMessage(content="Apply for casual leave")]},
+        config,
+    )
+
+    assert out["pending_action"]["type"] == "leave_approval"
+    assert out["pending_action"]["employee_id"] == "EMPTEST"
+    assert out["pending_action"]["leave_days"] == 2
+    assert out["__interrupt__"]
+
+    requests = leave_tools._load_csv("leave_requests.csv")
+    assert len(requests) == 1
+    assert requests[0]["status"] == "Pending"
+
+    balances_before = leave_tools._load_csv("leave_balances.csv")
+    assert balances_before[0]["used_days"] == "2"
+    assert balances_before[0]["remaining_days"] == "10"
+
+    out = graph.invoke(Command(resume="approve"), config)
+
+    requests = leave_tools._load_csv("leave_requests.csv")
+    balances_after = leave_tools._load_csv("leave_balances.csv")
+
+    assert requests[0]["status"] == "Approved"
+    assert balances_after[0]["used_days"] == "4"
+    assert balances_after[0]["remaining_days"] == "8"
+    assert out.get("pending_action") is None
+
+
+def test_graph_rejection_does_not_change_leave_balance(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    graph = build_graph(LeaveRequestLLM())
+    config = {"configurable": {"thread_id": "leave-rejection-test"}}
+
+    out = graph.invoke(
+        {"messages": [HumanMessage(content="Apply for casual leave")]},
+        config,
+    )
+
+    assert out["pending_action"]["type"] == "leave_approval"
+    assert out["__interrupt__"]
+
+    out = graph.invoke(Command(resume="reject"), config)
+
+    requests = leave_tools._load_csv("leave_requests.csv")
+    balances = leave_tools._load_csv("leave_balances.csv")
+
+    assert requests[0]["status"] == "Rejected"
+    assert balances[0]["used_days"] == "2"
+    assert balances[0]["remaining_days"] == "10"
+    assert out.get("pending_action") is None
+
+
+def test_record_leave_is_not_exposed_to_the_llm():
+    llm = LeaveRequestLLM()
+    build_graph(llm)
+
+    assert "record_leave" not in llm.tool_names
+    assert "request_manager_approval" in llm.tool_names

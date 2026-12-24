@@ -1,12 +1,16 @@
 """Leave-related tools for the Leave and Attendance Assistant."""
 
 import csv
+import os
+import uuid
+from datetime import date, datetime
 from pathlib import Path
 
 from langchain_core.tools import tool
 
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+BALANCE_YEAR = 2026
 
 
 def _load_csv(filename: str) -> list[dict]:
@@ -20,6 +24,350 @@ def _load_csv(filename: str) -> list[dict]:
         return list(csv.DictReader(file))
 
 
+def _write_csv(filename: str, rows: list[dict], fieldnames: list[str]):
+    """Write a CSV through a temporary file."""
+    path = DATA_DIR / filename
+    temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+
+    try:
+        with temp_path.open("w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+
+        os.replace(temp_path, path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
+
+
+def _write_approval_updates(balances: list[dict], requests: list[dict]):
+    """Replace both CSV files, restoring the original files if a write fails."""
+    balance_path = DATA_DIR / "leave_balances.csv"
+    request_path = DATA_DIR / "leave_requests.csv"
+
+    balance_backup = balance_path.read_bytes()
+    request_backup = request_path.read_bytes()
+
+    balance_temp = balance_path.with_name(
+        f".{balance_path.name}.{uuid.uuid4().hex}.tmp"
+    )
+    request_temp = request_path.with_name(
+        f".{request_path.name}.{uuid.uuid4().hex}.tmp"
+    )
+
+    try:
+        with balance_temp.open("w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(balances[0].keys()))
+            writer.writeheader()
+            writer.writerows(balances)
+
+        with request_temp.open("w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(requests[0].keys()))
+            writer.writeheader()
+            writer.writerows(requests)
+
+        os.replace(balance_temp, balance_path)
+
+        try:
+            os.replace(request_temp, request_path)
+        except Exception:
+            restore = balance_path.with_name(
+                f".{balance_path.name}.{uuid.uuid4().hex}.restore"
+            )
+            restore.write_bytes(balance_backup)
+            os.replace(restore, balance_path)
+            raise
+
+    finally:
+        for temp_path in (balance_temp, request_temp):
+            if temp_path.exists():
+                temp_path.unlink()
+
+
+def _parse_date(value: str) -> date:
+    """Parse a strict YYYY-MM-DD date."""
+    parsed = date.fromisoformat(value.strip())
+
+    if parsed.isoformat() != value.strip():
+        raise ValueError("Use YYYY-MM-DD date format.")
+
+    return parsed
+
+
+def _calculate_leave_days(
+    start: date,
+    end: date,
+    sandwich_rule: bool,
+    holidays: set[str],
+) -> int:
+    """Calculate leave days deterministically in Python."""
+    if sandwich_rule:
+        return (end - start).days + 1
+
+    total = 0
+    current = start
+
+    while current <= end:
+        if current.weekday() < 5 and current.isoformat() not in holidays:
+            total += 1
+        current = date.fromordinal(current.toordinal() + 1)
+
+    return total
+
+
+def _validate_leave_request(
+    employee_id: str,
+    leave_type: str,
+    start_date: str,
+    end_date: str,
+    reason: str,
+) -> dict:
+    """Validate a leave request without modifying any CSV."""
+
+    employee_id = employee_id.strip().upper()
+    leave_type = leave_type.strip().casefold()
+    reason = reason.strip()
+
+    errors = []
+
+    if not employee_id:
+        errors.append("Employee ID is required.")
+
+    if not leave_type:
+        errors.append("Leave type is required.")
+
+    if not reason:
+        errors.append("Leave reason is required.")
+
+    if errors:
+        return {"valid": False, "errors": errors}
+
+    try:
+        start = _parse_date(start_date)
+        end = _parse_date(end_date)
+    except (ValueError, AttributeError):
+        return {
+            "valid": False,
+            "errors": ["Invalid date. Use YYYY-MM-DD format."],
+        }
+
+    if end < start:
+        return {
+            "valid": False,
+            "errors": ["End date cannot be earlier than start date."],
+        }
+
+    if start.year != BALANCE_YEAR or end.year != BALANCE_YEAR:
+        return {
+            "valid": False,
+            "errors": [
+                f"Leave balances are only available for {BALANCE_YEAR}."
+            ],
+        }
+
+    employees = _load_csv("employees.csv")
+
+    employee = next(
+        (
+            row for row in employees
+            if row["employee_id"].strip().upper() == employee_id
+        ),
+        None,
+    )
+
+    if employee is None:
+        return {
+            "valid": False,
+            "errors": ["Employee ID does not exist."],
+        }
+
+    if employee["is_active"].strip().lower() != "true":
+        return {
+            "valid": False,
+            "errors": ["This employee account is inactive."],
+        }
+
+    policies = _load_csv("leave_policies.csv")
+
+    policy = next(
+        (
+            row for row in policies
+            if row["leave_type"].strip().casefold() == leave_type
+        ),
+        None,
+    )
+
+    if policy is None:
+        return {
+            "valid": False,
+            "errors": ["Unknown leave type. Use Casual, Sick, or Earned."],
+        }
+
+    if policy["requires_approval"].strip().lower() != "true":
+        return {
+            "valid": False,
+            "errors": ["This leave policy is not configured for approval."],
+        }
+
+    is_past_request = start < date.today()
+
+    if is_past_request:
+        approver = next(
+            (
+                row for row in employees
+                if row["role"].strip().lower() == "hr"
+                and row["is_active"].strip().lower() == "true"
+            ),
+            None,
+        )
+
+        if approver is None:
+            return {
+                "valid": False,
+                "errors": ["No active HR approver is available."],
+            }
+
+        approver_id = approver["employee_id"]
+        approval_route = "HR"
+    else:
+        approver_id = employee["manager_id"].strip()
+
+        manager = next(
+            (
+                row for row in employees
+                if row["employee_id"].strip().upper() == approver_id.upper()
+                and row["role"].strip().lower() == "manager"
+                and row["is_active"].strip().lower() == "true"
+            ),
+            None,
+        )
+
+        if manager is None:
+            return {
+                "valid": False,
+                "errors": ["No active assigned manager is available."],
+            }
+
+        approval_route = "MANAGER"
+
+    notice_days = int(policy["notice_days"])
+
+    if not is_past_request:
+        days_until_start = (start - date.today()).days
+
+        if days_until_start < notice_days:
+            return {
+                "valid": False,
+                "errors": [
+                    f"This policy requires {notice_days} days of advance notice."
+                ],
+            }
+
+    holidays = {
+        row["holiday_date"].strip()
+        for row in _load_csv("holidays.csv")
+    }
+
+    sandwich_rule = (
+        policy["sandwich_rule"].strip().lower() == "true"
+    )
+
+    leave_days = _calculate_leave_days(
+        start,
+        end,
+        sandwich_rule,
+        holidays,
+    )
+
+    if leave_days <= 0:
+        return {
+            "valid": False,
+            "errors": ["The selected dates contain no eligible leave days."],
+        }
+
+    max_consecutive = int(policy["max_consecutive"])
+
+    if leave_days > max_consecutive:
+        return {
+            "valid": False,
+            "errors": [
+                f"Maximum allowed leave is {max_consecutive} days."
+            ],
+        }
+
+    balances = _load_csv("leave_balances.csv")
+
+    balance = next(
+        (
+            row for row in balances
+            if row["employee_id"].strip().upper() == employee_id
+            and row["policy_id"] == policy["policy_id"]
+            and int(row["year"]) == BALANCE_YEAR
+        ),
+        None,
+    )
+
+    if balance is None:
+        return {
+            "valid": False,
+            "errors": ["No leave balance record exists for this employee."],
+        }
+
+    remaining_days = int(balance["remaining_days"])
+
+    if leave_days > remaining_days:
+        return {
+            "valid": False,
+            "errors": [
+                f"Insufficient leave balance. "
+                f"Available: {remaining_days}, requested: {leave_days}."
+            ],
+        }
+
+    # Do not allow overlapping pending or approved requests.
+    existing_requests = _load_csv("leave_requests.csv")
+
+    for request in existing_requests:
+        if request["employee_id"].strip().upper() != employee_id:
+            continue
+
+        if request["status"].strip().lower() not in {"pending", "approved"}:
+            continue
+
+        try:
+            existing_start = _parse_date(request["start_date"])
+            existing_end = _parse_date(request["end_date"])
+        except ValueError:
+            continue
+
+        if start <= existing_end and end >= existing_start:
+            return {
+                "valid": False,
+                "errors": [
+                    f"Dates overlap with existing request "
+                    f"{request['request_id']} ({request['status']})."
+                ],
+            }
+
+    return {
+        "valid": True,
+        "employee_id": employee_id,
+        "employee_name": employee["employee_name"],
+        "policy_id": policy["policy_id"],
+        "leave_type": policy["leave_type"],
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "leave_days": leave_days,
+        "remaining_days": remaining_days,
+        "reason": reason,
+        "manager_id": approver_id,
+        "approval_route": approval_route,
+        "requires_hr_approval": is_past_request,
+        "sandwich_rule": sandwich_rule,
+    }
+
+
 @tool
 def get_leave_balance(employee_id: str) -> dict:
     """Get an employee's leave balances for 2026 using their employee ID."""
@@ -27,7 +375,6 @@ def get_leave_balance(employee_id: str) -> dict:
     balances = _load_csv("leave_balances.csv")
     policies = _load_csv("leave_policies.csv")
 
-    # Match policy IDs with their leave types.
     policy_map = {
         policy["policy_id"]: policy["leave_type"]
         for policy in policies
@@ -39,7 +386,7 @@ def get_leave_balance(employee_id: str) -> dict:
         if balance["employee_id"].strip().lower() != employee_id.strip().lower():
             continue
 
-        if int(balance["year"]) != 2026:
+        if int(balance["year"]) != BALANCE_YEAR:
             continue
 
         leave_type = policy_map.get(balance["policy_id"])
@@ -56,6 +403,185 @@ def get_leave_balance(employee_id: str) -> dict:
 
     return {
         "employee_id": employee_id.strip(),
-        "year": 2026,
+        "year": BALANCE_YEAR,
         "leave_balances": employee_balances,
+    }
+
+
+@tool
+def check_leave_rules(
+    employee_id: str,
+    leave_type: str,
+    start_date: str,
+    end_date: str,
+    reason: str,
+) -> dict:
+    """Validate an employee leave request. Python calculates all leave days."""
+    return _validate_leave_request(
+        employee_id,
+        leave_type,
+        start_date,
+        end_date,
+        reason,
+    )
+
+
+@tool
+def request_manager_approval(
+    employee_id: str,
+    leave_type: str,
+    start_date: str,
+    end_date: str,
+    reason: str,
+) -> dict:
+    """Validate and save a leave request as Pending for manager or HR approval."""
+
+    validation = _validate_leave_request(
+        employee_id,
+        leave_type,
+        start_date,
+        end_date,
+        reason,
+    )
+
+    if not validation["valid"]:
+        return validation
+
+    requests = _load_csv("leave_requests.csv")
+
+    request_id = f"LR{uuid.uuid4().hex[:10].upper()}"
+
+    while any(row["request_id"] == request_id for row in requests):
+        request_id = f"LR{uuid.uuid4().hex[:10].upper()}"
+
+    requests.append({
+        "request_id": request_id,
+        "employee_id": validation["employee_id"],
+        "policy_id": validation["policy_id"],
+        "start_date": validation["start_date"],
+        "end_date": validation["end_date"],
+        "leave_days": str(validation["leave_days"]),
+        "reason": validation["reason"],
+        "status": "Pending",
+        "manager_id": validation["manager_id"],
+        "applied_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "decision_at": "",
+    })
+
+    fieldnames = list(requests[0].keys())
+    _write_csv("leave_requests.csv", requests, fieldnames)
+
+    return {
+        "status": "pending_approval",
+        "request_id": request_id,
+        "employee_id": validation["employee_id"],
+        "leave_type": validation["leave_type"],
+        "leave_days": validation["leave_days"],
+        "approver_id": validation["manager_id"],
+        "approval_route": validation["approval_route"],
+        "message": "Leave request saved. Manager or HR approval is required.",
+    }
+
+
+@tool
+def record_leave(request_id: str) -> dict:
+    """Finalize a pending leave request after human approval in LangGraph."""
+
+    requests = _load_csv("leave_requests.csv")
+    balances = _load_csv("leave_balances.csv")
+
+    request = next(
+        (row for row in requests if row["request_id"] == request_id.strip()),
+        None,
+    )
+
+    if request is None:
+        return {"error": "Leave request was not found."}
+
+    if request["status"] != "Pending":
+        return {
+            "error": f"Request cannot be approved because its status is {request['status']}."
+        }
+
+    employee_id = request["employee_id"].strip().upper()
+    policy_id = request["policy_id"]
+    leave_days = int(request["leave_days"])
+
+    employee = next(
+        (
+            row for row in _load_csv("employees.csv")
+            if row["employee_id"].strip().upper() == employee_id
+        ),
+        None,
+    )
+
+    if employee is None or employee["is_active"].strip().lower() != "true":
+        return {"error": "Employee is missing or inactive."}
+
+    balance = next(
+        (
+            row for row in balances
+            if row["employee_id"].strip().upper() == employee_id
+            and row["policy_id"] == policy_id
+            and int(row["year"]) == BALANCE_YEAR
+        ),
+        None,
+    )
+
+    if balance is None:
+        return {"error": "Leave balance record was not found."}
+
+    remaining = int(balance["remaining_days"])
+
+    if leave_days <= 0 or leave_days > remaining:
+        return {"error": "Leave balance changed. Approval cannot be recorded."}
+
+    balance["used_days"] = str(int(balance["used_days"]) + leave_days)
+    balance["remaining_days"] = str(remaining - leave_days)
+
+    request["status"] = "Approved"
+    request["decision_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    _write_approval_updates(balances, requests)
+
+    return {
+        "status": "success",
+        "request_id": request_id,
+        "employee_id": employee_id,
+        "leave_days": leave_days,
+        "remaining_days": int(balance["remaining_days"]),
+        "approved_by": request["manager_id"],
+        "message": "Leave request approved and balance updated.",
+    }
+
+
+def reject_leave_request(request_id: str) -> dict:
+    """Mark a pending leave request as rejected without changing its balance."""
+
+    requests = _load_csv("leave_requests.csv")
+
+    request = next(
+        (row for row in requests if row["request_id"] == request_id.strip()),
+        None,
+    )
+
+    if request is None:
+        return {"error": "Leave request was not found."}
+
+    if request["status"] != "Pending":
+        return {"error": "Only pending requests can be rejected."}
+
+    request["status"] = "Rejected"
+    request["decision_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    _write_csv(
+        "leave_requests.csv",
+        requests,
+        list(requests[0].keys()),
+    )
+
+    return {
+        "status": "rejected",
+        "request_id": request_id,
+        "message": "Leave request rejected. No leave balance was deducted.",
     }

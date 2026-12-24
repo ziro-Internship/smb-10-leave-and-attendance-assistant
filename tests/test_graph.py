@@ -1,6 +1,9 @@
+import csv
+
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
+import app.tools.leave_tools as leave_tools
 from app.graph import build_graph
 from app.llm import OfflineLLM
 
@@ -121,7 +124,66 @@ def test_multiple_risky_tool_calls_require_batch_approval():
     assert len(executed) == 2
 
 
-def test_leave_balance_runs_through_graph():
+def test_leave_balance_runs_through_graph(tmp_path, monkeypatch):
+    # Use isolated sample data instead of the live employee CSV.
+    monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
+
+    with (tmp_path / "leave_balances.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=[
+                "employee_id",
+                "policy_id",
+                "year",
+                "total_days",
+                "used_days",
+                "remaining_days",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows([
+            {
+                "employee_id": "EMP006",
+                "policy_id": "POL001",
+                "year": "2026",
+                "total_days": "12",
+                "used_days": "3",
+                "remaining_days": "9",
+            },
+            {
+                "employee_id": "EMP006",
+                "policy_id": "POL002",
+                "year": "2026",
+                "total_days": "10",
+                "used_days": "0",
+                "remaining_days": "10",
+            },
+            {
+                "employee_id": "EMP006",
+                "policy_id": "POL003",
+                "year": "2026",
+                "total_days": "15",
+                "used_days": "0",
+                "remaining_days": "15",
+            },
+        ])
+
+    with (tmp_path / "leave_policies.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=["policy_id", "leave_type"],
+        )
+        writer.writeheader()
+        writer.writerows([
+            {"policy_id": "POL001", "leave_type": "Casual"},
+            {"policy_id": "POL002", "leave_type": "Sick"},
+            {"policy_id": "POL003", "leave_type": "Earned"},
+        ])
+
     graph = build_graph(OfflineLLM())
 
     out = run(
