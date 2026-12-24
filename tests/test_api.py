@@ -25,9 +25,10 @@ def test_chat_and_approve():
         json={"thread_id": "api1", "approve": True},
     ).json()
 
-    assert "Message sent to Asha" in r["reply"]
+    # Check the actual message content, not the LLM's wording.
+    assert "Asha" in r["reply"]
+    assert "meeting at 5" in r["reply"]
     assert r["pending_action"] is None
-
 
 def test_chat_and_reject():
     r = client.post(
