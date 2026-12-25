@@ -24,6 +24,27 @@ def _load_csv(filename: str) -> list[dict]:
         return list(csv.DictReader(file))
 
 
+def is_active_employee(employee_id: str) -> bool:
+    """Return whether an employee exists and has an active account."""
+    normalized_id = str(employee_id).strip().upper()
+
+    if not normalized_id:
+        return False
+
+    employee = next(
+        (
+            row for row in _load_csv("employees.csv")
+            if row["employee_id"].strip().upper() == normalized_id
+        ),
+        None,
+    )
+
+    return (
+        employee is not None
+        and employee["is_active"].strip().lower() == "true"
+    )
+
+
 def _write_csv(filename: str, rows: list[dict], fieldnames: list[str]):
     """Write a CSV through a temporary file."""
     path = DATA_DIR / filename

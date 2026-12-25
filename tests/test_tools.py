@@ -1,5 +1,6 @@
 import csv
 import json
+
 import pytest
 
 import app.tools.leave_tools as leave_tools
@@ -468,6 +469,9 @@ def test_approved_request_cannot_be_recorded_twice(
 class LeaveRequestLLM:
     """Fake LLM that requests leave approval, then returns a final response."""
 
+    def __init__(self, requested_employee_id="EMPTEST"):
+        self.requested_employee_id = requested_employee_id
+
     def bind_tools(self, tools):
         self.tool_names = [tool.name for tool in tools]
         return self
@@ -488,7 +492,7 @@ class LeaveRequestLLM:
                 {
                     "name": "request_manager_approval",
                     "args": {
-                        "employee_id": "EMPTEST",
+                        "employee_id": self.requested_employee_id,
                         "leave_type": "Casual",
                         "start_date": "2026-12-28",
                         "end_date": "2026-12-29",
@@ -537,6 +541,41 @@ def test_graph_pauses_and_records_leave_after_approval(
     assert balances_after[0]["used_days"] == "4"
     assert balances_after[0]["remaining_days"] == "8"
     assert out.get("pending_action") is None
+
+
+def test_authenticated_employee_id_overrides_spoofed_leave_request(
+    monkeypatch, tmp_path
+):
+    setup_day11_test_data(monkeypatch, tmp_path)
+
+    # The fake LLM attempts to submit a request for another employee.
+    llm = LeaveRequestLLM(requested_employee_id="EMPOTHER")
+    graph = build_graph(llm)
+
+    config = {
+        "configurable": {
+            "thread_id": "authenticated-identity-test"
+        }
+    }
+
+    out = graph.invoke(
+        {
+            "messages": [
+                HumanMessage(content="Apply for casual leave")
+            ],
+            "authenticated_employee_id": "EMPTEST",
+        },
+        config,
+    )
+
+    # The authenticated identity must override the LLM-supplied ID.
+    assert out["pending_action"]["employee_id"] == "EMPTEST"
+
+    requests = leave_tools._load_csv("leave_requests.csv")
+
+    assert len(requests) == 1
+    assert requests[0]["employee_id"] == "EMPTEST"
+    assert requests[0]["status"] == "Pending"
 
 
 def test_graph_rejection_does_not_change_leave_balance(

@@ -33,6 +33,13 @@ MODEL_TOOLS = [
 # ToolNode also excludes record_leave. The graph calls it only after approval.
 EXECUTABLE_TOOLS = MODEL_TOOLS
 
+# Telegram-authenticated employee identity must override LLM-supplied IDs.
+AUTHENTICATED_EMPLOYEE_TOOLS = {
+    "get_leave_balance",
+    "check_leave_rules",
+    "request_manager_approval",
+}
+
 
 def build_graph(llm=None, checkpointer=None):
     base_model = llm or get_llm()
@@ -42,6 +49,30 @@ def build_graph(llm=None, checkpointer=None):
         reply = model.invoke(
             [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
         )
+
+        authenticated_employee_id = state.get(
+            "authenticated_employee_id"
+        )
+
+        if authenticated_employee_id and reply.tool_calls:
+            secured_tool_calls = []
+
+            for call in reply.tool_calls:
+                secured_call = dict(call)
+
+                if call["name"] in AUTHENTICATED_EMPLOYEE_TOOLS:
+                    secured_args = dict(call.get("args") or {})
+                    secured_args["employee_id"] = (
+                        authenticated_employee_id
+                    )
+                    secured_call["args"] = secured_args
+
+                secured_tool_calls.append(secured_call)
+
+            reply = reply.model_copy(
+                update={"tool_calls": secured_tool_calls}
+            )
+
         return {"messages": [reply]}
 
     def after_agent(state: AgentState):
@@ -191,13 +222,29 @@ def build_graph(llm=None, checkpointer=None):
 
         return "reject_leave"
 
+
     def finalize_leave(state: AgentState):
-        """Record leave only after the human approval interrupt resumes."""
+        """Record leave only after human approval and verify the result."""
 
         action = state["pending_action"]
         result = record_leave.invoke({
             "request_id": action["request_id"],
         })
+
+        succeeded = (
+            isinstance(result, dict)
+            and result.get("status") == "success"
+        )
+
+        if not succeeded:
+            result = {
+                **result,
+                "status": "error",
+                "message": result.get(
+                    "error",
+                    "Leave approval could not be recorded.",
+                ),
+            }
 
         return {
             "messages": [
@@ -208,7 +255,7 @@ def build_graph(llm=None, checkpointer=None):
             ],
             "pending_action": None,
             "approved": False,
-            "approval_denied": False,
+            "approval_denied": not succeeded,
         }
 
     def reject_leave(state: AgentState):

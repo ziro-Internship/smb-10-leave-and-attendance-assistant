@@ -1,4 +1,5 @@
-"""The agent's state: everything the agent remembers while it works."""
+
+"""The agent's state: everything it remembers while it works."""
 
 from typing import Annotated, Any, TypedDict
 
@@ -12,3 +13,4 @@ class AgentState(TypedDict, total=False):
     approved: bool
     approval_denied: bool
     structured_response: dict[str, Any] | None
+    authenticated_employee_id: str | None
