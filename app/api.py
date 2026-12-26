@@ -387,6 +387,87 @@ async def telegram_webhook(
             detail="Missing or invalid Telegram update_id.",
         )
 
+    # Validate the top-level Telegram update structures before processing.
+    callback = update.get("callback_query")
+    message = update.get("message")
+
+    if callback is not None and not isinstance(callback, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Telegram payload: callback_query must be an object.",
+        )
+
+    if message is not None and not isinstance(message, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Telegram payload: message must be an object.",
+        )
+
+    # Validate callback fields before accessing nested dictionaries.
+    if callback is not None:
+        callback_id = callback.get("id")
+        callback_data = callback.get("data", "")
+        callback_user = callback.get("from", {})
+        callback_message = callback.get("message", {})
+
+        if not isinstance(callback_id, str) or not callback_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Telegram payload: callback_query.id is required.",
+            )
+
+        if not isinstance(callback_data, str):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Telegram payload: callback_query.data must be a string.",
+            )
+
+        if not isinstance(callback_user, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Telegram payload: callback_query.from must be an object.",
+            )
+
+        if not isinstance(callback_message, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Telegram payload: callback_query.message must be an object.",
+            )
+
+        callback_chat = callback_message.get("chat", {})
+
+        if not isinstance(callback_chat, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Telegram payload: callback_query.message.chat must be an object.",
+            )
+
+    # Validate ordinary message fields when a text message is supplied.
+    elif message is not None:
+        message_text = message.get("text")
+
+        if message_text is not None and not isinstance(message_text, str):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Telegram payload: message.text must be a string.",
+            )
+
+        if message_text:
+            chat = message.get("chat", {})
+            sender = message.get("from", {})
+
+            if not isinstance(chat, dict):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid Telegram payload: message.chat must be an object.",
+                )
+
+            if not isinstance(sender, dict):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid Telegram payload: message.from must be an object.",
+                )
+
     if (
         update_id in processed_telegram_updates
         or update_id in processing_telegram_updates
@@ -400,10 +481,8 @@ async def telegram_webhook(
 
     try:
         # Handle manager Approve/Reject button clicks.
-        callback = update.get("callback_query")
-
-        if callback:
-            callback_id = callback.get("id")
+        if callback is not None:
+            callback_id = callback["id"]
             callback_data = callback.get("data", "")
             callback_user_id = str(
                 callback.get("from", {}).get("id", "")
@@ -561,7 +640,7 @@ async def telegram_webhook(
 
         else:
             # Handle ordinary employee messages.
-            message = update.get("message", {})
+            message = update.get("message") or {}
             text = message.get("text")
 
             if not text:
@@ -656,7 +735,6 @@ async def telegram_webhook(
                                 "ok": True,
                                 "message": "Approval already pending.",
                             }
-
 
                         else:
                             # Pass the mapped Telegram identity as trusted graph state.
