@@ -1,4 +1,5 @@
-"""Additional business tools for the Leave and Attendance Assistant."""
+
+"""Business tools for the Leave and Attendance Assistant."""
 
 from datetime import date
 
@@ -36,7 +37,7 @@ def check_holiday(holiday_date: str) -> dict:
 
 @tool
 def search_holidays(query: str) -> list[dict]:
-    """Search the company holiday calendar by holiday name, date, or description."""
+    """Search company holidays by name, date, or description."""
 
     query = query.strip().lower()
 
@@ -124,30 +125,133 @@ def search_leave_policy(query: str) -> list[dict]:
 
     return results
 
-@tool
-def simulate_payment(
-    employee_id: str,
-    amount: float,
-    description: str,
-) -> dict:
-    """Simulate a payment without transferring real money."""
 
-    employee_id = employee_id.strip()
-    description = description.strip()
+@tool
+def get_attendance_summary(
+    employee_id: str,
+    start_date: str = "",
+    end_date: str = "",
+) -> dict:
+    """Count present, absent, late, and on-leave attendance records.
+
+    Dates are optional and must use YYYY-MM-DD format.
+    Late days are counted only when the source record explicitly has
+    status 'Late'. The tool does not invent a late-arrival cutoff.
+    """
+
+    employee_id = str(employee_id or "").strip().upper()
+    start_date = str(start_date or "").strip()
+    end_date = str(end_date or "").strip()
 
     if not employee_id:
         return {"error": "Employee ID is required."}
 
-    if amount <= 0:
-        return {"error": "Payment amount must be greater than zero."}
+    try:
+        start = date.fromisoformat(start_date) if start_date else None
+        end = date.fromisoformat(end_date) if end_date else None
+    except ValueError:
+        return {
+            "error": "Invalid date. Use YYYY-MM-DD format."
+        }
 
-    if not description:
-        return {"error": "Payment description is required."}
+    if start_date and start.isoformat() != start_date:
+        return {"error": "Start date must use YYYY-MM-DD format."}
+
+    if end_date and end.isoformat() != end_date:
+        return {"error": "End date must use YYYY-MM-DD format."}
+
+    if start and end and end < start:
+        return {
+            "error": "End date cannot be earlier than start date."
+        }
+
+    try:
+        employees = _load_csv("employees.csv")
+        employee = next(
+            (
+                row for row in employees
+                if row["employee_id"].strip().upper() == employee_id
+            ),
+            None,
+        )
+
+        if employee is None:
+            return {"error": "Employee ID does not exist."}
+
+        if employee["is_active"].strip().lower() != "true":
+            return {"error": "This employee account is inactive."}
+
+        records = _load_csv("attendance_records.csv")
+
+    except (OSError, KeyError, TypeError, ValueError):
+        return {
+            "error": (
+                "Attendance data is unavailable or invalid. "
+                "Please contact HR."
+            )
+        }
+
+    counts = {
+        "present": 0,
+        "absent": 0,
+        "late": 0,
+        "on_leave": 0,
+        "other": 0,
+    }
+
+    matched_records = 0
+
+    for record in records:
+        if record["employee_id"].strip().upper() != employee_id:
+            continue
+
+        try:
+            attendance_date = date.fromisoformat(
+                record["attendance_date"].strip()
+            )
+        except (ValueError, AttributeError):
+            continue
+
+        if start and attendance_date < start:
+            continue
+
+        if end and attendance_date > end:
+            continue
+
+        matched_records += 1
+        status = record["status"].strip().casefold()
+
+        if status == "present":
+            counts["present"] += 1
+        elif status == "absent":
+            counts["absent"] += 1
+        elif status == "late":
+            counts["late"] += 1
+        elif status in {"on leave", "on_leave"}:
+            counts["on_leave"] += 1
+        else:
+            counts["other"] += 1
+
+    if matched_records == 0:
+        return {
+            "employee_id": employee_id,
+            "total_records": 0,
+            "message": "No attendance records found for this employee and period.",
+        }
 
     return {
-        "status": "simulation_only",
         "employee_id": employee_id,
-        "amount": round(amount, 2),
-        "description": description,
-        "message": "Demo payment prepared. No real money was transferred.",
+        "employee_name": employee["employee_name"],
+        "period_start": start_date or "All available records",
+        "period_end": end_date or "All available records",
+        "total_records": matched_records,
+        "present_days": counts["present"],
+        "absent_days": counts["absent"],
+        "late_days": counts["late"],
+        "on_leave_days": counts["on_leave"],
+        "other_status_days": counts["other"],
+        "late_count_note": (
+            "Late days count only records explicitly marked Late. "
+            "No arrival-time cutoff is assumed."
+        ),
     }

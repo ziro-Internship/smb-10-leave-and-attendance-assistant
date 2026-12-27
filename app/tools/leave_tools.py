@@ -49,6 +49,32 @@ def is_active_employee(employee_id: str) -> bool:
     except DATA_ERROR_TYPES:
         return False
 
+def get_active_employee_role(employee_id: str) -> str | None:
+    """Return the role of an active employee, or None if unavailable."""
+    normalized_id = str(employee_id or "").strip().upper()
+
+    if not normalized_id:
+        return None
+
+    try:
+        employee = next(
+            (
+                row for row in _load_csv("employees.csv")
+                if row["employee_id"].strip().upper() == normalized_id
+            ),
+            None,
+        )
+
+        if (
+            employee is None
+            or employee["is_active"].strip().lower() != "true"
+        ):
+            return None
+
+        return employee["role"].strip().upper()
+
+    except DATA_ERROR_TYPES:
+        return None
 
 def _write_csv(filename: str, rows: list[dict], fieldnames: list[str]):
     """Write a CSV through a temporary file."""

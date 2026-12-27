@@ -11,7 +11,7 @@ from app.tools.business_tools import (
     check_holiday,
     search_holidays,
     search_leave_policy,
-    simulate_payment,
+    get_attendance_summary,
 )
 
 TOOLS = [
@@ -21,13 +21,12 @@ TOOLS = [
     check_holiday,
     search_holidays,
     search_leave_policy,
-    simulate_payment,
+    get_attendance_summary,
     check_leave_rules,
     request_manager_approval,
     record_leave,
 ]
 
-# Sensitive actions must be approved by a human before execution.
 NEEDS_APPROVAL = {
     "send_message",
     "request_manager_approval",

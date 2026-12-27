@@ -1,3 +1,4 @@
+
 import csv
 import json
 
@@ -14,7 +15,7 @@ from app.tools.leave_tools import get_leave_balance
 from app.tools.business_tools import (
     check_holiday,
     search_leave_policy,
-    simulate_payment,
+    get_attendance_summary,
 )
 
 
@@ -136,27 +137,154 @@ def test_search_leave_policy_empty_query():
     assert search_leave_policy.invoke({"query": "   "}) == []
 
 
-def test_simulate_payment_success():
-    result = simulate_payment.invoke({
-        "employee_id": "EMP001",
-        "amount": 1500,
-        "description": "Demo salary adjustment",
+def setup_attendance_test_data(monkeypatch, tmp_path):
+    """Create isolated employee and attendance CSV files."""
+    monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
+
+    write_test_csv(
+        tmp_path,
+        "employees.csv",
+        ["employee_id", "employee_name", "is_active"],
+        [
+            {
+                "employee_id": "EMPTEST",
+                "employee_name": "Test Employee",
+                "is_active": "true",
+            },
+            {
+                "employee_id": "EMPINACTIVE",
+                "employee_name": "Inactive Employee",
+                "is_active": "false",
+            },
+        ],
+    )
+
+    write_test_csv(
+        tmp_path,
+        "attendance_records.csv",
+        [
+            "attendance_id", "employee_id", "attendance_date",
+            "status", "check_in", "check_out",
+        ],
+        [
+            {
+                "attendance_id": "A001",
+                "employee_id": "EMPTEST",
+                "attendance_date": "2026-12-01",
+                "status": "Present",
+                "check_in": "09:00",
+                "check_out": "18:00",
+            },
+            {
+                "attendance_id": "A002",
+                "employee_id": "EMPTEST",
+                "attendance_date": "2026-12-02",
+                "status": "Absent",
+                "check_in": "",
+                "check_out": "",
+            },
+            {
+                "attendance_id": "A003",
+                "employee_id": "EMPTEST",
+                "attendance_date": "2026-12-03",
+                "status": "Late",
+                "check_in": "10:00",
+                "check_out": "18:00",
+            },
+            {
+                "attendance_id": "A004",
+                "employee_id": "EMPTEST",
+                "attendance_date": "2026-12-04",
+                "status": "On Leave",
+                "check_in": "",
+                "check_out": "",
+            },
+        ],
+    )
+
+
+def test_attendance_summary_counts_all_statuses(
+    monkeypatch, tmp_path
+):
+    setup_attendance_test_data(monkeypatch, tmp_path)
+
+    result = get_attendance_summary.invoke({
+        "employee_id": "EMPTEST",
     })
 
-    assert result["status"] == "simulation_only"
-    assert result["amount"] == 1500
-    assert "No real money was transferred" in result["message"]
+    assert result["total_records"] == 4
+    assert result["present_days"] == 1
+    assert result["absent_days"] == 1
+    assert result["late_days"] == 1
+    assert result["on_leave_days"] == 1
+    assert result["other_status_days"] == 0
 
 
-def test_simulate_payment_invalid_amount():
-    result = simulate_payment.invoke({
-        "employee_id": "EMP001",
-        "amount": -100,
-        "description": "Demo payment",
+def test_attendance_summary_filters_date_range(
+    monkeypatch, tmp_path
+):
+    setup_attendance_test_data(monkeypatch, tmp_path)
+
+    result = get_attendance_summary.invoke({
+        "employee_id": "EMPTEST",
+        "start_date": "2026-12-02",
+        "end_date": "2026-12-03",
+    })
+
+    assert result["total_records"] == 2
+    assert result["absent_days"] == 1
+    assert result["late_days"] == 1
+
+
+def test_attendance_summary_rejects_unknown_employee(
+    monkeypatch, tmp_path
+):
+    setup_attendance_test_data(monkeypatch, tmp_path)
+
+    result = get_attendance_summary.invoke({
+        "employee_id": "UNKNOWN",
     })
 
     assert "error" in result
 
+
+def test_attendance_summary_rejects_inactive_employee(
+    monkeypatch, tmp_path
+):
+    setup_attendance_test_data(monkeypatch, tmp_path)
+
+    result = get_attendance_summary.invoke({
+        "employee_id": "EMPINACTIVE",
+    })
+
+    assert "error" in result
+
+
+def test_attendance_summary_rejects_invalid_date(
+    monkeypatch, tmp_path
+):
+    setup_attendance_test_data(monkeypatch, tmp_path)
+
+    result = get_attendance_summary.invoke({
+        "employee_id": "EMPTEST",
+        "start_date": "invalid-date",
+    })
+
+    assert "error" in result
+
+
+def test_attendance_summary_rejects_reversed_date_range(
+    monkeypatch, tmp_path
+):
+    setup_attendance_test_data(monkeypatch, tmp_path)
+
+    result = get_attendance_summary.invoke({
+        "employee_id": "EMPTEST",
+        "start_date": "2026-12-04",
+        "end_date": "2026-12-01",
+    })
+
+    assert "error" in result
 
 def test_search_leave_policy_full_leave_type():
     result = search_leave_policy.invoke({"query": "Casual Leave"})
@@ -232,7 +360,7 @@ def setup_day11_test_data(monkeypatch, tmp_path):
                 "policy_id": "POLTEST",
                 "leave_type": "Casual",
                 "requires_approval": "true",
-                "notice_days": "2",
+                "notice_days": "0",
                 "sandwich_rule": "true",
                 "max_consecutive": "3",
             },
@@ -935,6 +1063,7 @@ def test_record_leave_is_not_exposed_to_the_llm():
 
     assert "record_leave" not in llm.tool_names
     assert "request_manager_approval" in llm.tool_names
+
 
 class NoToolCallLLM:
     """Fake LLM that responds without requesting any tools."""

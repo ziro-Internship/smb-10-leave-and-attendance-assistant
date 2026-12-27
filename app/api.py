@@ -12,7 +12,10 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from app.graph import build_graph
-from app.tools.leave_tools import is_active_employee
+from app.tools.leave_tools import (
+    is_active_employee,
+    get_active_employee_role,
+)
 
 load_dotenv()
 
@@ -106,6 +109,23 @@ def get_telegram_employee_map():
     return {str(key): str(value) for key, value in mapping.items()}
 
 
+def get_telegram_chat_id(employee_id: str) -> str | None:
+    """Return the Telegram chat ID mapped to an employee."""
+
+    normalized_id = str(employee_id or "").strip().upper()
+
+    if not normalized_id:
+        return None
+
+    employee_map = get_telegram_employee_map()
+
+    for chat_id, mapped_employee_id in employee_map.items():
+        if str(mapped_employee_id).strip().upper() == normalized_id:
+            return str(chat_id)
+
+    return None
+
+
 async def telegram_call(method: str, payload: dict):
     """Call the Telegram Bot API safely."""
 
@@ -163,6 +183,8 @@ async def send_telegram_message(
     message: str,
     reply_markup: dict | None = None,
 ):
+    """Send a Telegram message, optionally with inline buttons."""
+
     payload = {
         "chat_id": chat_id,
         "text": message,
@@ -175,7 +197,7 @@ async def send_telegram_message(
 
 
 def create_approval_keyboard(thread_id: str):
-    """Create manager approval buttons for a pending request."""
+    """Create approval buttons for a pending leave request."""
 
     return {
         "inline_keyboard": [
@@ -193,6 +215,59 @@ def create_approval_keyboard(thread_id: str):
     }
 
 
+async def notify_leave_approver(
+    pending_action: dict,
+    thread_id: str,
+    employee_chat_id: str,
+):
+    """Notify the exact assigned Manager or HR approver."""
+
+    approver_id = str(
+        pending_action.get("approver_id", "")
+    ).strip().upper()
+
+    approver_role = get_active_employee_role(approver_id)
+
+    if approver_role not in ("MANAGER", "HR"):
+        await send_telegram_message(
+            employee_chat_id,
+            "Your leave request is pending because its assigned approver "
+            "is not an active Manager or HR employee. "
+            "Please contact the administrator.",
+        )
+        return False
+
+    approver_chat_id = get_telegram_chat_id(approver_id)
+
+    if not approver_chat_id:
+        await send_telegram_message(
+            employee_chat_id,
+            f"Your leave request is assigned to {approver_role} "
+            f"({approver_id}), but no Telegram account is linked "
+            "to that approver. Your request remains pending. "
+            "Please ask the administrator to configure the approver's "
+            "Telegram account.",
+        )
+        return False
+
+    approval_text = (
+        f"Leave approval required ({approver_role})\n\n"
+        f"Employee: {pending_action.get('employee_id')}\n"
+        f"Leave type: {pending_action.get('leave_type')}\n"
+        f"Days: {pending_action.get('leave_days')}\n"
+        f"Request ID: {pending_action.get('request_id')}\n\n"
+        "Please review this request."
+    )
+
+    await send_telegram_message(
+        approver_chat_id,
+        approval_text,
+        create_approval_keyboard(thread_id),
+    )
+
+    return True
+
+
 def resolve_approval(body: ApproveIn):
     """Reuse the existing LangGraph approval workflow."""
 
@@ -208,7 +283,9 @@ def resolve_approval(body: ApproveIn):
     action = interrupt_data.get("action", {})
 
     if action.get("type") == "leave_approval":
-        expected_approver = action.get("approver_id")
+        expected_approver = str(
+            action.get("approver_id", "")
+        ).strip().upper()
 
         if not body.approver_id:
             raise HTTPException(
@@ -216,7 +293,9 @@ def resolve_approval(body: ApproveIn):
                 detail="approver_id is required for leave approval.",
             )
 
-        if body.approver_id != expected_approver:
+        supplied_approver = str(body.approver_id).strip().upper()
+
+        if supplied_approver != expected_approver:
             raise HTTPException(
                 status_code=403,
                 detail="Only the designated approver can approve this leave request.",
@@ -387,7 +466,6 @@ async def telegram_webhook(
             detail="Missing or invalid Telegram update_id.",
         )
 
-    # Validate the top-level Telegram update structures before processing.
     callback = update.get("callback_query")
     message = update.get("message")
 
@@ -403,7 +481,7 @@ async def telegram_webhook(
             detail="Invalid Telegram payload: message must be an object.",
         )
 
-    # Validate callback fields before accessing nested dictionaries.
+    # Validate callback fields.
     if callback is not None:
         callback_id = callback.get("id")
         callback_data = callback.get("data", "")
@@ -442,7 +520,7 @@ async def telegram_webhook(
                 detail="Invalid Telegram payload: callback_query.message.chat must be an object.",
             )
 
-    # Validate ordinary message fields when a text message is supplied.
+    # Validate ordinary message fields.
     elif message is not None:
         message_text = message.get("text")
 
@@ -480,25 +558,41 @@ async def telegram_webhook(
     processing_telegram_updates.add(update_id)
 
     try:
-        # Handle manager Approve/Reject button clicks.
+        # Handle Manager/HR Approve/Reject button clicks.
         if callback is not None:
             callback_id = callback["id"]
             callback_data = callback.get("data", "")
+
             callback_user_id = str(
                 callback.get("from", {}).get("id", "")
             )
-
-            manager_chat_id = os.getenv("MANAGER_CHAT_ID", "")
 
             callback_message = callback.get("message", {})
             callback_chat_id = str(
                 callback_message.get("chat", {}).get("id", "")
             )
 
+            employee_map = get_telegram_employee_map()
+            mapped_employee_id = employee_map.get(callback_user_id)
+
+            mapped_employee_id = (
+                str(mapped_employee_id).strip().upper()
+                if mapped_employee_id
+                else None
+            )
+
+            approver_role = (
+                get_active_employee_role(mapped_employee_id)
+                if mapped_employee_id
+                else None
+            )
+
+            # Approvals must originate from the mapped employee's
+            # own private Telegram account.
             if (
-                not manager_chat_id
-                or callback_user_id != manager_chat_id
-                or callback_chat_id != manager_chat_id
+                not mapped_employee_id
+                or callback_user_id != callback_chat_id
+                or approver_role not in ("MANAGER", "HR")
             ):
                 await telegram_call(
                     "answerCallbackQuery",
@@ -508,6 +602,7 @@ async def telegram_webhook(
                         "show_alert": True,
                     },
                 )
+
                 result = {
                     "ok": True,
                     "message": "Unauthorized callback ignored.",
@@ -529,7 +624,11 @@ async def telegram_webhook(
                             "show_alert": True,
                         },
                     )
-                    result = {"ok": True, "message": "Invalid callback."}
+
+                    result = {
+                        "ok": True,
+                        "message": "Invalid callback.",
+                    }
 
                 else:
                     config = get_config(thread_id)
@@ -544,6 +643,7 @@ async def telegram_webhook(
                                 "show_alert": True,
                             },
                         )
+
                         result = {
                             "ok": True,
                             "message": "No pending approval.",
@@ -552,20 +652,23 @@ async def telegram_webhook(
                     else:
                         action = interrupt_data.get("action", {})
 
-                        # This single-account demo represents EMP003 as the manager.
-                        # HR-routed requests must not be approved through this button.
+                        expected_approver = str(
+                            action.get("approver_id", "")
+                        ).strip().upper()
+
                         if (
                             action.get("type") != "leave_approval"
-                            or action.get("approver_id") != "EMP003"
+                            or expected_approver != mapped_employee_id
                         ):
                             await telegram_call(
                                 "answerCallbackQuery",
                                 {
                                     "callback_query_id": callback_id,
-                                    "text": "This request is not assigned to the demo manager.",
+                                    "text": "This request is not assigned to your account.",
                                     "show_alert": True,
                                 },
                             )
+
                             result = {
                                 "ok": True,
                                 "message": "Wrong approver.",
@@ -573,13 +676,14 @@ async def telegram_webhook(
 
                         else:
                             try:
-                                approval_result = resolve_approval(
+                                resolve_approval(
                                     ApproveIn(
                                         thread_id=thread_id,
                                         approve=(decision == "approve"),
-                                        approver_id="EMP003",
+                                        approver_id=mapped_employee_id,
                                     )
                                 )
+
                             except HTTPException as exc:
                                 await telegram_call(
                                     "answerCallbackQuery",
@@ -589,6 +693,7 @@ async def telegram_webhook(
                                         "show_alert": True,
                                     },
                                 )
+
                                 result = {
                                     "ok": True,
                                     "message": "Approval could not be completed.",
@@ -621,7 +726,7 @@ async def telegram_webhook(
                                     await telegram_call(
                                         "editMessageText",
                                         {
-                                            "chat_id": manager_chat_id,
+                                            "chat_id": callback_chat_id,
                                             "message_id": message_id,
                                             "text": final_message,
                                         },
@@ -678,6 +783,7 @@ async def telegram_webhook(
                             "Your Telegram account is not registered for this demo. "
                             "Please contact the administrator.",
                         )
+
                         result = {
                             "ok": True,
                             "message": "Unmapped Telegram account.",
@@ -689,6 +795,7 @@ async def telegram_webhook(
                             "Your registered employee account is invalid or inactive. "
                             "Please contact the administrator.",
                         )
+
                         result = {
                             "ok": True,
                             "message": "Invalid or inactive employee mapping.",
@@ -696,34 +803,18 @@ async def telegram_webhook(
 
                     else:
                         config = get_config(chat_id)
-
                         pending_interrupt = get_pending_interrupt(config)
 
                         if pending_interrupt:
-                            # Recover a manager notification if an earlier Telegram delivery failed.
+                            # Retry delivery to the assigned approver.
                             pending_action = pending_interrupt.get("action", {})
 
-                            if (
-                                pending_action.get("type") == "leave_approval"
-                                and pending_action.get("approver_id") == "EMP003"
-                            ):
-                                manager_chat_id = os.getenv("MANAGER_CHAT_ID", "")
-
-                                if manager_chat_id:
-                                    approval_text = (
-                                        "Leave approval required\n\n"
-                                        f"Employee: {pending_action.get('employee_id')}\n"
-                                        f"Leave type: {pending_action.get('leave_type')}\n"
-                                        f"Days: {pending_action.get('leave_days')}\n"
-                                        f"Request ID: {pending_action.get('request_id')}\n\n"
-                                        "Please review this demo request."
-                                    )
-
-                                    await send_telegram_message(
-                                        manager_chat_id,
-                                        approval_text,
-                                        create_approval_keyboard(chat_id),
-                                    )
+                            if pending_action.get("type") == "leave_approval":
+                                await notify_leave_approver(
+                                    pending_action,
+                                    chat_id,
+                                    chat_id,
+                                )
 
                             await send_telegram_message(
                                 chat_id,
@@ -777,9 +868,7 @@ async def telegram_webhook(
                                 )
 
                             if not reply.strip():
-                                reply = (
-                                    "I received your message. Please try again."
-                                )
+                                reply = "I received your message. Please try again."
 
                             await send_telegram_message(chat_id, reply)
 
@@ -787,37 +876,11 @@ async def telegram_webhook(
                                 pending_action
                                 and pending_action.get("type") == "leave_approval"
                             ):
-                                approver_id = pending_action.get("approver_id")
-
-                                if approver_id == "EMP003":
-                                    manager_chat_id = os.getenv(
-                                        "MANAGER_CHAT_ID",
-                                        "",
-                                    )
-
-                                    if manager_chat_id:
-                                        approval_text = (
-                                            "Leave approval required\n\n"
-                                            f"Employee: {pending_action.get('employee_id')}\n"
-                                            f"Leave type: {pending_action.get('leave_type')}\n"
-                                            f"Days: {pending_action.get('leave_days')}\n"
-                                            f"Request ID: {pending_action.get('request_id')}\n\n"
-                                            "Please review this demo request."
-                                        )
-
-                                        await send_telegram_message(
-                                            manager_chat_id,
-                                            approval_text,
-                                            create_approval_keyboard(chat_id),
-                                        )
-
-                                elif approver_id == "EMP005":
-                                    await send_telegram_message(
-                                        chat_id,
-                                        "This request is routed to HR (EMP005). "
-                                        "An HR Telegram approval account has not been configured, "
-                                        "so the request remains pending.",
-                                    )
+                                await notify_leave_approver(
+                                    pending_action,
+                                    chat_id,
+                                    chat_id,
+                                )
 
                             result = {
                                 "ok": True,
