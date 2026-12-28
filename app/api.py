@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from langchain_core.messages import HumanMessage, ToolMessage
 from langgraph.types import Command
+from langfuse.langchain import CallbackHandler
 from pydantic import BaseModel, Field
 
 from app.graph import build_graph
@@ -59,6 +60,23 @@ def require_api_access_key(api_key: str | None):
 
 def get_config(thread_id: str):
     return {"configurable": {"thread_id": thread_id}}
+
+def get_trace_config(config):
+    """Attach Langfuse tracing when credentials are configured."""
+
+    required = (
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+        "LANGFUSE_HOST",
+    )
+
+    if not all(os.getenv(key) for key in required):
+        return config
+
+    return {
+        **config,
+        "callbacks": [CallbackHandler()],
+    }
 
 
 def get_pending_interrupt(config):
@@ -305,7 +323,7 @@ def resolve_approval(body: ApproveIn):
 
     out = graph.invoke(
         Command(resume=decision),
-        config,
+        get_trace_config(config),
     )
 
     tool_result = get_latest_tool_result(out.get("messages", []))
@@ -385,7 +403,7 @@ def chat(
 
     out = graph.invoke(
         {"messages": [HumanMessage(content=body.message)]},
-        config,
+        get_trace_config(config),
     )
 
     interrupts = out.get("__interrupt__", ())
@@ -834,7 +852,7 @@ async def telegram_webhook(
                                     "messages": [HumanMessage(content=text)],
                                     "authenticated_employee_id": employee_id,
                                 },
-                                config,
+                                get_trace_config(config),
                             )
 
                             interrupts = out.get("__interrupt__", ())

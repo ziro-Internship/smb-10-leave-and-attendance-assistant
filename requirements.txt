@@ -18,3 +18,4 @@ faker>=30.0
 pyyaml>=6.0
 pytest>=8.0
 httpx>=0.27
+langfuse>=5,<6
