@@ -19,22 +19,21 @@ The generated evaluation report is saved to `evals/report.md`.
 | Run | Date | Result | Main failures / blockers | Action |
 |---|---|---|---|---|
 | v1 | 27-12-2026 | 2 passed; 24 blocked | Groq API daily request quota exhausted | Added rate-limit detection and stopped further API calls after quota exhaustion |
-| v2 | Pending | Pending | Pending | Pending |
+| v2 | 28-12-2026 | 22 passed; 0 failed; 4 blocked | Groq API daily request quota exhausted during the final scenarios | Improved evaluation coverage; remaining scenarios require a later rerun |
 
-The v1 pass rate among evaluated scenarios was 100% (2/2). Overall scenario coverage was approximately 8% (2/26). The remaining 24 scenarios were blocked by the API quota, not failed.
-
-## Current Evaluation Status
+### Latest Evaluation Status — v2
 
 | Metric | Result |
 |---|---:|
 | Total scenarios | 26 |
-| Evaluated | 2 |
-| Passed | 2 |
+| Evaluated | 22 |
+| Passed | 22 |
 | Failed | 0 |
-| Blocked by quota | 24 |
-| Evaluation coverage | 7.7% |
+| Blocked by quota | 4 |
+| Evaluation coverage | 84.6% |
+| Pass rate among evaluated cases | 100% |
 
-**Note:** The actual pass rate for all 26 scenarios remains unverified because 24 scenarios were blocked by the Groq API quota. Blocked scenarios must not be counted as failures or passes.
+**Note:** All 22 evaluated scenarios passed. Four scenarios were blocked when the Groq daily request limit was reached. Blocked scenarios are neither passes nor failures. The overall result for all 26 scenarios remains unverified.
 
 ## Automated Test Results
 
@@ -44,7 +43,7 @@ Command:
 ..\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest confirmed result: **91 passed, 0 failed**.
+Latest confirmed result: **91 passed, 0 failed** (before the latest evaluation run).
 
 ## Langfuse Tracing (Day 15)
 
@@ -99,8 +98,8 @@ No real employee records or approval actions were used in this tracing test.
 ## Next Steps
 
 1. Wait for Groq API quota availability.
-2. Run all 26 scripted evaluations again.
-3. Inspect failed conversations and Langfuse traces.
+2. Rerun the four blocked scenarios, or rerun all 26 for a complete evaluation.
+3. Inspect any newly observed failures and their Langfuse traces.
 4. Fix verified failures without weakening tool or approval safety.
 5. Investigate whether the second LLM call in response formatting is necessary.
-6. Record complete v2 evaluation results in this document.
+6. Run the automated test suite again and record final results.
