@@ -27,7 +27,12 @@ load_dotenv()
 app = FastAPI(title="Leave and Attendance Assistant")
 
 # Persistent LangGraph checkpoints for approval workflows.
-CHECKPOINT_DIR = Path("/app/checkpoints")
+CHECKPOINT_DIR = Path(
+    os.getenv(
+        "CHECKPOINT_DIR",
+        str(Path(__file__).resolve().parents[1] / "data" / "checkpoints"),
+    )
+)
 CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
 checkpoint_connection = sqlite3.connect(
