@@ -76,6 +76,62 @@ def get_active_employee_role(employee_id: str) -> str | None:
     except DATA_ERROR_TYPES:
         return None
 
+def can_access_employee(
+    requester_id: str,
+    target_employee_id: str,
+) -> bool:
+    """Check whether an employee can access another employee's records.
+
+    Employees can access their own records.
+    Managers can access their direct reports.
+    HR can access all active employees.
+    """
+    requester_id = str(requester_id or "").strip().upper()
+    target_employee_id = str(target_employee_id or "").strip().upper()
+
+    if not requester_id or not target_employee_id:
+        return False
+
+    try:
+        employees = _load_csv("employees.csv")
+
+        requester = next(
+            (
+                row for row in employees
+                if row["employee_id"].strip().upper() == requester_id
+                and row["is_active"].strip().lower() == "true"
+            ),
+            None,
+        )
+
+        target = next(
+            (
+                row for row in employees
+                if row["employee_id"].strip().upper() == target_employee_id
+                and row["is_active"].strip().lower() == "true"
+            ),
+            None,
+        )
+
+        if requester is None or target is None:
+            return False
+
+        role = requester["role"].strip().upper()
+
+        if role == "HR":
+            return True
+
+        if requester_id == target_employee_id:
+            return True
+
+        return (
+            role == "MANAGER"
+            and target["manager_id"].strip().upper() == requester_id
+        )
+
+    except DATA_ERROR_TYPES:
+        return False
+    
 def _write_csv(filename: str, rows: list[dict], fieldnames: list[str]):
     """Write a CSV through a temporary file."""
     path = DATA_DIR / filename
@@ -468,14 +524,24 @@ def _safe_validate_leave_request(
 
 
 @tool
-def get_leave_balance(employee_id: str) -> dict:
-    """Get an employee's leave balances for 2026 using their employee ID."""
+def get_leave_balance(employee_id: str, requester_id: str) -> dict:
+    """Get leave balances for an employee.
 
+    Employees can view their own balances. Managers can view direct
+    reports. HR can view all active employees.
+    """
     try:
-        employee_id = str(employee_id or "").strip()
+        employee_id = str(employee_id or "").strip().upper()
+        requester_id = str(requester_id or "").strip().upper()
+
+        if not requester_id:
+            return {"error": "Authentication is required to view leave balances."}
 
         if not employee_id:
             return {"error": "Employee ID is required."}
+
+        if not can_access_employee(requester_id, employee_id):
+            return {"error": "You are not authorized to view this employee's leave balance."}
 
         balances = _load_csv("leave_balances.csv")
         policies = _load_csv("leave_policies.csv")
@@ -488,7 +554,7 @@ def get_leave_balance(employee_id: str) -> dict:
         employee_balances = []
 
         for balance in balances:
-            if balance["employee_id"].strip().lower() != employee_id.lower():
+            if balance["employee_id"].strip().upper() != employee_id:
                 continue
 
             if int(balance["year"]) != BALANCE_YEAR:
@@ -520,6 +586,55 @@ def get_leave_balance(employee_id: str) -> dict:
             )
         }
 
+@tool
+def get_leave_history(employee_id: str, requester_id: str) -> dict:
+    """Get leave request history for an authorized employee."""
+    employee_id = str(employee_id or "").strip().upper()
+    requester_id = str(requester_id or "").strip().upper()
+
+    if not requester_id:
+        return {"error": "Authentication is required."}
+
+    if not employee_id:
+        return {"error": "Employee ID is required."}
+
+    if not can_access_employee(requester_id, employee_id):
+        return {"error": "You are not authorized to view this employee's leave history."}
+
+    try:
+        requests = _load_csv("leave_requests.csv")
+        policies = _load_csv("leave_policies.csv")
+
+        policy_map = {
+            row["policy_id"]: row["leave_type"]
+            for row in policies
+        }
+
+        history = []
+
+        for request in requests:
+            if request["employee_id"].strip().upper() != employee_id:
+                continue
+
+            history.append({
+                "request_id": request["request_id"],
+                "leave_type": policy_map.get(request["policy_id"], "Unknown"),
+                "start_date": request["start_date"],
+                "end_date": request["end_date"],
+                "leave_days": int(request["leave_days"]),
+                "reason": request["reason"],
+                "status": request["status"],
+                "applied_at": request["applied_at"],
+                "decision_at": request["decision_at"],
+            })
+
+        return {
+            "employee_id": employee_id,
+            "leave_history": history,
+        }
+
+    except DATA_ERROR_TYPES:
+        return {"error": "Leave history is unavailable. Please contact HR."}
 
 @tool
 def check_leave_rules(

@@ -19,3 +19,7 @@ venv/
 # Local output
 evals/report.md
 *.log
+
+# Persistent LangGraph SQLite checkpoints
+/data/*.sqlite
+/data/*.sqlite-*

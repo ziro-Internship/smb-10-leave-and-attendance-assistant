@@ -8,12 +8,16 @@ from app.graph import build_graph
 from app.llm import OfflineLLM
 
 
-def run(graph, thread, text):
+def run(graph, thread, text, authenticated_employee_id=None):
+    state = {"messages": [HumanMessage(content=text)]}
+
+    if authenticated_employee_id:
+        state["authenticated_employee_id"] = authenticated_employee_id
+
     return graph.invoke(
-        {"messages": [HumanMessage(content=text)]},
+        state,
         {"configurable": {"thread_id": thread}},
     )
-
 
 def test_lookup_runs_end_to_end():
     out = run(build_graph(OfflineLLM()), "t1", "find Hyderabad")
@@ -126,6 +130,11 @@ def test_multiple_risky_tool_calls_require_batch_approval():
 
 def test_leave_balance_runs_through_graph(tmp_path, monkeypatch):
     # Use isolated sample data instead of the live employee CSV.
+    (tmp_path / "employees.csv").write_text(
+        "employee_id,role,manager_id,is_active\n"
+        "EMP006,Employee,EMP003,true\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
 
     with (tmp_path / "leave_balances.csv").open(
@@ -190,6 +199,7 @@ def test_leave_balance_runs_through_graph(tmp_path, monkeypatch):
         graph,
         "leave_balance1",
         "What is my leave balance for EMP006?",
+        authenticated_employee_id="EMP006",
     )
 
     final_message = out["messages"][-1].content

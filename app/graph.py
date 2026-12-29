@@ -35,9 +35,14 @@ EXECUTABLE_TOOLS = MODEL_TOOLS
 
 # Telegram-authenticated employee identity must override LLM-supplied IDs.
 AUTHENTICATED_EMPLOYEE_TOOLS = {
-    "get_leave_balance",
     "check_leave_rules",
     "request_manager_approval",
+}
+
+AUTHENTICATED_REQUESTER_TOOLS = {
+    "get_leave_balance",
+    "get_attendance_summary",
+    "get_leave_history",
 }
 
 
@@ -54,7 +59,7 @@ def build_graph(llm=None, checkpointer=None):
             "authenticated_employee_id"
         )
 
-        if authenticated_employee_id and reply.tool_calls:
+        if reply.tool_calls:
             secured_tool_calls = []
 
             for call in reply.tool_calls:
@@ -62,9 +67,12 @@ def build_graph(llm=None, checkpointer=None):
 
                 if call["name"] in AUTHENTICATED_EMPLOYEE_TOOLS:
                     secured_args = dict(call.get("args") or {})
-                    secured_args["employee_id"] = (
-                        authenticated_employee_id
-                    )
+                    secured_args["employee_id"] = authenticated_employee_id or ""
+                    secured_call["args"] = secured_args
+
+                elif call["name"] in AUTHENTICATED_REQUESTER_TOOLS:
+                    secured_args = dict(call.get("args") or {})
+                    secured_args["requester_id"] = authenticated_employee_id or ""
                     secured_call["args"] = secured_args
 
                 secured_tool_calls.append(secured_call)

@@ -5,7 +5,7 @@ from datetime import date
 
 from langchain_core.tools import tool
 
-from app.tools.leave_tools import _load_csv
+from app.tools.leave_tools import _load_csv, can_access_employee
 
 
 @tool
@@ -129,6 +129,7 @@ def search_leave_policy(query: str) -> list[dict]:
 @tool
 def get_attendance_summary(
     employee_id: str,
+    requester_id: str,
     start_date: str = "",
     end_date: str = "",
 ) -> dict:
@@ -145,7 +146,14 @@ def get_attendance_summary(
 
     if not employee_id:
         return {"error": "Employee ID is required."}
+    
+    requester_id = str(requester_id or "").strip().upper()
 
+    if not requester_id:
+        return {"error": "Authentication is required."}
+
+    if not can_access_employee(requester_id, employee_id):
+        return {"error": "You are not authorized to view this employee's attendance."}
     try:
         start = date.fromisoformat(start_date) if start_date else None
         end = date.fromisoformat(end_date) if end_date else None

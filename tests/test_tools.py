@@ -35,6 +35,12 @@ def test_send_message_is_demo_only():
 
 
 def test_get_leave_balance_valid_employee(tmp_path, monkeypatch):
+    (tmp_path / "employees.csv").write_text(
+        "employee_id,role,manager_id,is_active\n"
+        "EMP006,Employee,EMP003,true\n",
+        encoding="utf-8",
+    )
+        
     (tmp_path / "leave_balances.csv").write_text(
         "employee_id,policy_id,year,total_days,used_days,remaining_days\n"
         "EMP006,POL001,2026,12,3,9\n"
@@ -53,7 +59,10 @@ def test_get_leave_balance_valid_employee(tmp_path, monkeypatch):
 
     monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
 
-    result = get_leave_balance.invoke({"employee_id": "EMP006"})
+    result = get_leave_balance.invoke({
+        "employee_id": "EMP006",
+        "requester_id": "EMP006",
+    })
 
     assert result["employee_id"] == "EMP006"
     assert result["year"] == 2026
@@ -66,13 +75,22 @@ def test_get_leave_balance_valid_employee(tmp_path, monkeypatch):
     assert casual_leave["remaining_days"] == 9
 
 
-def test_get_leave_balance_unknown_employee():
-    result = get_leave_balance.invoke({"employee_id": "EMP999"})
+def test_get_leave_balance_unknown_employee(tmp_path, monkeypatch):
+    (tmp_path / "employees.csv").write_text(
+        "employee_id,role,manager_id,is_active\n"
+        "EMP006,Employee,EMP003,true\n",
+        encoding="utf-8",
+    )
 
-    assert result["employee_id"] == "EMP999"
-    assert result["year"] == 2026
-    assert result["leave_balances"] == []
+    monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
 
+    result = get_leave_balance.invoke({
+        "employee_id": "EMP999",
+        "requester_id": "EMP006",
+    })
+
+    assert "error" in result
+    assert "not authorized" in result["error"]
 
 def test_load_csv_reads_records(tmp_path, monkeypatch):
     csv_file = tmp_path / "sample.csv"
@@ -144,16 +162,30 @@ def setup_attendance_test_data(monkeypatch, tmp_path):
     write_test_csv(
         tmp_path,
         "employees.csv",
-        ["employee_id", "employee_name", "is_active"],
+        [
+            "employee_id", "employee_name", "role",
+            "manager_id", "is_active",
+        ],
         [
             {
                 "employee_id": "EMPTEST",
                 "employee_name": "Test Employee",
+                "role": "Employee",
+                "manager_id": "MGRTEST",
+                "is_active": "true",
+            },
+            {
+                "employee_id": "MGRTEST",
+                "employee_name": "Test Manager",
+                "role": "Manager",
+                "manager_id": "",
                 "is_active": "true",
             },
             {
                 "employee_id": "EMPINACTIVE",
                 "employee_name": "Inactive Employee",
+                "role": "Employee",
+                "manager_id": "MGRTEST",
                 "is_active": "false",
             },
         ],
@@ -202,14 +234,12 @@ def setup_attendance_test_data(monkeypatch, tmp_path):
         ],
     )
 
-
-def test_attendance_summary_counts_all_statuses(
-    monkeypatch, tmp_path
-):
+def test_attendance_summary_counts_all_statuses(monkeypatch, tmp_path):
     setup_attendance_test_data(monkeypatch, tmp_path)
 
     result = get_attendance_summary.invoke({
         "employee_id": "EMPTEST",
+        "requester_id": "EMPTEST",
     })
 
     assert result["total_records"] == 4
@@ -220,13 +250,12 @@ def test_attendance_summary_counts_all_statuses(
     assert result["other_status_days"] == 0
 
 
-def test_attendance_summary_filters_date_range(
-    monkeypatch, tmp_path
-):
+def test_attendance_summary_filters_date_range(monkeypatch, tmp_path):
     setup_attendance_test_data(monkeypatch, tmp_path)
 
     result = get_attendance_summary.invoke({
         "employee_id": "EMPTEST",
+        "requester_id": "EMPTEST",
         "start_date": "2026-12-02",
         "end_date": "2026-12-03",
     })
@@ -236,50 +265,46 @@ def test_attendance_summary_filters_date_range(
     assert result["late_days"] == 1
 
 
-def test_attendance_summary_rejects_unknown_employee(
-    monkeypatch, tmp_path
-):
+def test_attendance_summary_rejects_unknown_employee(monkeypatch, tmp_path):
     setup_attendance_test_data(monkeypatch, tmp_path)
 
     result = get_attendance_summary.invoke({
         "employee_id": "UNKNOWN",
+        "requester_id": "EMPTEST",
     })
 
     assert "error" in result
 
 
-def test_attendance_summary_rejects_inactive_employee(
-    monkeypatch, tmp_path
-):
+def test_attendance_summary_rejects_inactive_employee(monkeypatch, tmp_path):
     setup_attendance_test_data(monkeypatch, tmp_path)
 
     result = get_attendance_summary.invoke({
         "employee_id": "EMPINACTIVE",
+        "requester_id": "EMPTEST",
     })
 
     assert "error" in result
 
 
-def test_attendance_summary_rejects_invalid_date(
-    monkeypatch, tmp_path
-):
+def test_attendance_summary_rejects_invalid_date(monkeypatch, tmp_path):
     setup_attendance_test_data(monkeypatch, tmp_path)
 
     result = get_attendance_summary.invoke({
         "employee_id": "EMPTEST",
+        "requester_id": "EMPTEST",
         "start_date": "invalid-date",
     })
 
     assert "error" in result
 
 
-def test_attendance_summary_rejects_reversed_date_range(
-    monkeypatch, tmp_path
-):
+def test_attendance_summary_rejects_reversed_date_range(monkeypatch, tmp_path):
     setup_attendance_test_data(monkeypatch, tmp_path)
 
     result = get_attendance_summary.invoke({
         "employee_id": "EMPTEST",
+        "requester_id": "EMPTEST",
         "start_date": "2026-12-04",
         "end_date": "2026-12-01",
     })
@@ -426,8 +451,8 @@ def test_check_leave_rules_calculates_days_in_python(
     result = leave_tools.check_leave_rules.invoke({
         "employee_id": "EMPTEST",
         "leave_type": "Casual",
-        "start_date": "2026-12-28",
-        "end_date": "2026-12-29",
+        "start_date": "2026-12-30",
+        "end_date": "2026-12-31",
         "reason": "Personal work",
     })
 
@@ -502,8 +527,8 @@ def test_leave_request_is_pending_before_approval(
     result = leave_tools.request_manager_approval.invoke({
         "employee_id": "EMPTEST",
         "leave_type": "Casual",
-        "start_date": "2026-12-28",
-        "end_date": "2026-12-29",
+        "start_date": "2026-12-30",
+        "end_date": "2026-12-31",
         "reason": "Personal work",
     })
 
@@ -864,16 +889,22 @@ def test_check_leave_rules_missing_employee_file_returns_error(
     )
 
 
-def test_get_leave_balance_missing_file_returns_error(
-    tmp_path, monkeypatch
-):
+def test_get_leave_balance_missing_file_returns_error(tmp_path, monkeypatch):
+    (tmp_path / "employees.csv").write_text(
+        "employee_id,role,manager_id,is_active\n"
+        "EMP006,Employee,EMP003,true\n",
+        encoding="utf-8",
+    )
+
     monkeypatch.setattr(leave_tools, "DATA_DIR", tmp_path)
 
-    result = get_leave_balance.invoke({"employee_id": "EMP006"})
+    result = get_leave_balance.invoke({
+        "employee_id": "EMP006",
+        "requester_id": "EMP006",
+    })
 
     assert "error" in result
     assert "unavailable" in result["error"]
-
 
 def test_request_manager_approval_missing_request_file_returns_error(
     monkeypatch, tmp_path
@@ -969,7 +1000,10 @@ def test_graph_pauses_and_records_leave_after_approval(
     config = {"configurable": {"thread_id": "leave-approval-test"}}
 
     out = graph.invoke(
-        {"messages": [HumanMessage(content="Apply for casual leave")]},
+        {
+            "messages": [HumanMessage(content="Apply for casual leave")],
+            "authenticated_employee_id": "EMPTEST",
+        },
         config,
     )
 
@@ -1036,10 +1070,19 @@ def test_graph_rejection_does_not_change_leave_balance(
     setup_day11_test_data(monkeypatch, tmp_path)
 
     graph = build_graph(LeaveRequestLLM())
-    config = {"configurable": {"thread_id": "leave-rejection-test"}}
+    config = {
+        "configurable": {
+            "thread_id": "leave-rejection-test"
+        }
+    }
 
     out = graph.invoke(
-        {"messages": [HumanMessage(content="Apply for casual leave")]},
+        {
+            "messages": [
+                HumanMessage(content="Apply for casual leave")
+            ],
+            "authenticated_employee_id": "EMPTEST",
+        },
         config,
     )
 
@@ -1055,7 +1098,6 @@ def test_graph_rejection_does_not_change_leave_balance(
     assert balances[0]["used_days"] == "2"
     assert balances[0]["remaining_days"] == "10"
     assert out.get("pending_action") is None
-
 
 def test_record_leave_is_not_exposed_to_the_llm():
     llm = LeaveRequestLLM()

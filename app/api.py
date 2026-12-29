@@ -3,6 +3,10 @@
 import hmac
 import json
 import os
+import sqlite3
+from pathlib import Path
+
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 import httpx
 from dotenv import load_dotenv
@@ -21,7 +25,19 @@ from app.tools.leave_tools import (
 load_dotenv()
 
 app = FastAPI(title="Leave and Attendance Assistant")
-graph = build_graph()
+
+# Persistent LangGraph checkpoints for approval workflows.
+CHECKPOINT_DIR = Path("/app/checkpoints")
+CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+
+checkpoint_connection = sqlite3.connect(
+    CHECKPOINT_DIR / "graph_checkpoints.sqlite",
+    check_same_thread=False,
+)
+
+checkpointer = SqliteSaver(checkpoint_connection)
+checkpointer.setup()
+graph = build_graph(checkpointer=checkpointer)
 
 # In-memory Telegram webhook deduplication.
 # These sets are shared only within this running server process.
