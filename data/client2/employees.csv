@@ -1,0 +1,4 @@
+employee_id,employee_name,email,role,manager_id,department,joining_date,is_active
+MHA001,Aarav Deshmukh,aarav@example.com,employee,MHA002,Operations,2024-06-10,true
+MHA002,Meera Kulkarni,meera@example.com,manager,,Operations,2022-03-15,true
+MHA003,Rohan Patil,rohan@example.com,HR,,Human Resources,2021-08-01,true

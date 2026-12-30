@@ -1,0 +1,6 @@
+attendance_id,employee_id,attendance_date,status,check_in,check_out
+MHA_ATT001,MHA001,2026-12-21,Present,09:00:00,18:00:00
+MHA_ATT002,MHA001,2026-12-22,Present,09:10:00,18:00:00
+MHA_ATT003,MHA001,2026-12-23,Absent,,
+MHA_ATT004,MHA002,2026-12-21,Present,09:00:00,18:00:00
+MHA_ATT005,MHA003,2026-12-21,Present,09:00:00,18:00:00

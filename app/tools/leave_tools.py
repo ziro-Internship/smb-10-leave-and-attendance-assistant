@@ -7,9 +7,23 @@ from datetime import date, datetime
 from pathlib import Path
 
 from langchain_core.tools import tool
+from app.client_config import (
+    get_balance_year,
+    get_working_weekdays,
+    get_policy_settings,
+    get_holidays_file,
+    get_approval_settings,
+    is_working_day,
+    get_client_data_dir,
+)
+
+DATA_DIR = get_client_data_dir()
+
+def _uses_client_config() -> bool:
+    """Check whether the active data directory comes from client.yaml."""
+    return DATA_DIR.resolve() == get_client_data_dir().resolve()
 
 
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 BALANCE_YEAR = 2026
 
 DATA_ERROR_TYPES = (OSError, csv.Error, KeyError, TypeError, ValueError)
@@ -208,16 +222,26 @@ def _calculate_leave_days(
     end: date,
     sandwich_rule: bool,
     holidays: set[str],
+    working_weekdays: set[int] | None = None,
+    use_client_calendar: bool = False,
 ) -> int:
-    """Calculate leave days deterministically in Python."""
+    """Calculate leave days using the configured working calendar."""
     if sandwich_rule:
         return (end - start).days + 1
+
+    if working_weekdays is None:
+        working_weekdays = {0, 1, 2, 3, 4}
 
     total = 0
     current = start
 
     while current <= end:
-        if current.weekday() < 5 and current.isoformat() not in holidays:
+        if use_client_calendar:
+            is_working = is_working_day(current)
+        else:
+            is_working = current.weekday() in working_weekdays
+
+        if is_working and current.isoformat() not in holidays:
             total += 1
 
         current = date.fromordinal(current.toordinal() + 1)
@@ -267,11 +291,16 @@ def _validate_leave_request(
             "errors": ["End date cannot be earlier than start date."],
         }
 
-    if start.year != BALANCE_YEAR or end.year != BALANCE_YEAR:
+    balance_year = BALANCE_YEAR
+
+    if _uses_client_config():
+        balance_year = get_balance_year()
+
+    if start.year != balance_year or end.year != balance_year:
         return {
             "valid": False,
             "errors": [
-                f"Leave balances are only available for {BALANCE_YEAR}."
+                f"Leave balances are only available for {balance_year}."
             ],
         }
 
@@ -313,6 +342,22 @@ def _validate_leave_request(
             "errors": ["Unknown leave type. Use Casual, Sick, or Earned."],
         }
 
+    if _uses_client_config():
+        client_policy = get_policy_settings(policy["leave_type"])
+
+        policy.update({
+            "requires_approval": str(
+                client_policy["requires_approval"]
+            ).lower(),
+            "notice_days": str(client_policy["notice_days"]),
+            "sandwich_rule": str(
+                client_policy["sandwich_rule"]
+            ).lower(),
+            "max_consecutive": str(
+                client_policy["max_consecutive"]
+            ),
+        })
+
     if policy["requires_approval"].strip().lower() != "true":
         return {
             "valid": False,
@@ -321,44 +366,108 @@ def _validate_leave_request(
 
     is_past_request = start < date.today()
 
-    if is_past_request:
-        approver = next(
-            (
-                row for row in employees
-                if row["role"].strip().lower() == "hr"
-                and row["is_active"].strip().lower() == "true"
-            ),
-            None,
-        )
+    is_project_data = _uses_client_config()
+
+    if is_project_data:
+        approval_settings = get_approval_settings()
+
+        approver_role = (
+            approval_settings.get("past_leave_approver", "HR")
+            if is_past_request
+            else approval_settings.get("default_approver", "manager")
+        ).strip().upper()
+
+        approver = None
+
+        if approver_role == "MANAGER":
+            manager_id = employee["manager_id"].strip()
+
+            approver = next(
+                (
+                    row for row in employees
+                    if row["employee_id"].strip().upper() == manager_id.upper()
+                    and row["role"].strip().upper() == "MANAGER"
+                    and row["is_active"].strip().lower() == "true"
+                ),
+                None,
+            )
+        else:
+            approver = next(
+                (
+                    row for row in employees
+                    if row["role"].strip().upper() == approver_role
+                    and row["is_active"].strip().lower() == "true"
+                ),
+                None,
+            )
+
+        if approver is None:
+            fallback_role = approval_settings.get(
+                "fallback_approver", "HR"
+            ).strip().upper()
+
+            approver = next(
+                (
+                    row for row in employees
+                    if row["role"].strip().upper() == fallback_role
+                    and row["is_active"].strip().lower() == "true"
+                ),
+                None,
+            )
+
+            if approver is not None:
+                approver_role = fallback_role
 
         if approver is None:
             return {
                 "valid": False,
-                "errors": ["No active HR approver is available."],
+                "errors": [
+                    f"No active {approver_role} or fallback approver is available."
+                ],
             }
 
         approver_id = approver["employee_id"]
-        approval_route = "HR"
+        approval_route = approver_role
+
     else:
-        approver_id = employee["manager_id"].strip()
+        if is_past_request:
+            approver = next(
+                (
+                    row for row in employees
+                    if row["role"].strip().lower() == "hr"
+                    and row["is_active"].strip().lower() == "true"
+                ),
+                None,
+            )
 
-        manager = next(
-            (
-                row for row in employees
-                if row["employee_id"].strip().upper() == approver_id.upper()
-                and row["role"].strip().lower() == "manager"
-                and row["is_active"].strip().lower() == "true"
-            ),
-            None,
-        )
+            if approver is None:
+                return {
+                    "valid": False,
+                    "errors": ["No active HR approver is available."],
+                }
 
-        if manager is None:
-            return {
-                "valid": False,
-                "errors": ["No active assigned manager is available."],
-            }
+            approver_id = approver["employee_id"]
+            approval_route = "HR"
+        else:
+            approver_id = employee["manager_id"].strip()
 
-        approval_route = "MANAGER"
+            manager = next(
+                (
+                    row for row in employees
+                    if row["employee_id"].strip().upper() == approver_id.upper()
+                    and row["role"].strip().lower() == "manager"
+                    and row["is_active"].strip().lower() == "true"
+                ),
+                None,
+            )
+
+            if manager is None:
+                return {
+                    "valid": False,
+                    "errors": ["No active assigned manager is available."],
+                }
+
+            approval_route = "MANAGER"
 
     notice_days = int(policy["notice_days"])
 
@@ -373,20 +482,37 @@ def _validate_leave_request(
                 ],
             }
 
+    if _uses_client_config():
+        holiday_file = get_holidays_file()
+
+        with holiday_file.open(
+            "r", encoding="utf-8-sig", newline=""
+        ) as file:
+            holiday_rows = list(csv.DictReader(file))
+    else:
+        holiday_rows = _load_csv("holidays.csv")
+
     holidays = {
         row["holiday_date"].strip()
-        for row in _load_csv("holidays.csv")
+        for row in holiday_rows
     }
 
     sandwich_rule = (
         policy["sandwich_rule"].strip().lower() == "true"
     )
 
+    working_weekdays = None
+
+    if _uses_client_config():
+        working_weekdays = get_working_weekdays()
+
     leave_days = _calculate_leave_days(
         start,
         end,
         sandwich_rule,
         holidays,
+        working_weekdays,
+        use_client_calendar=working_weekdays is not None,
     )
 
     if leave_days <= 0:
@@ -412,7 +538,7 @@ def _validate_leave_request(
             row for row in balances
             if row["employee_id"].strip().upper() == employee_id
             and row["policy_id"] == policy["policy_id"]
-            and int(row["year"]) == BALANCE_YEAR
+            and int(row["year"]) == balance_year
         ),
         None,
     )
@@ -557,7 +683,12 @@ def get_leave_balance(employee_id: str, requester_id: str) -> dict:
             if balance["employee_id"].strip().upper() != employee_id:
                 continue
 
-            if int(balance["year"]) != BALANCE_YEAR:
+            balance_year = BALANCE_YEAR
+
+            if _uses_client_config():
+                balance_year = get_balance_year()
+
+            if int(balance["year"]) != balance_year:
                 continue
 
             leave_type = policy_map.get(balance["policy_id"])
@@ -574,7 +705,7 @@ def get_leave_balance(employee_id: str, requester_id: str) -> dict:
 
         return {
             "employee_id": employee_id,
-            "year": BALANCE_YEAR,
+            "year": balance_year,
             "leave_balances": employee_balances,
         }
 
@@ -767,12 +898,17 @@ def record_leave(request_id: str) -> dict:
         if employee is None or employee["is_active"].strip().lower() != "true":
             return {"error": "Employee is missing or inactive."}
 
+        balance_year = BALANCE_YEAR
+
+        if _uses_client_config():
+            balance_year = get_balance_year()
+
         balance = next(
             (
                 row for row in balances
                 if row["employee_id"].strip().upper() == employee_id
                 and row["policy_id"] == policy_id
-                and int(row["year"]) == BALANCE_YEAR
+                and int(row["year"]) == balance_year
             ),
             None,
         )
@@ -861,3 +997,4 @@ def reject_leave_request(request_id: str) -> dict:
                 "data is unavailable or invalid. Please contact HR."
             )
         }
+        

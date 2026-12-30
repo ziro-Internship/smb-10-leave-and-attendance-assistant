@@ -1,0 +1,4 @@
+policy_id,leave_type,annual_limit,requires_approval,description,sandwich_rule,max_consecutive,notice_days,carry_forward_max
+MHA_POL001,Casual,12,true,Personal and urgent leave,true,3,2,0
+MHA_POL002,Sick,10,true,Medical leave,false,5,0,0
+MHA_POL003,Earned,18,true,Planned annual leave,true,15,7,30

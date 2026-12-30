@@ -1,0 +1,4 @@
+balance_id,employee_id,policy_id,total_days,used_days,remaining_days,year
+MHA_BAL001,MHA001,MHA_POL001,12,2,10,2026
+MHA_BAL002,MHA001,MHA_POL002,10,1,9,2026
+MHA_BAL003,MHA001,MHA_POL003,18,4,14,2026

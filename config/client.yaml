@@ -1,11 +1,64 @@
-# Day 17: everything that changes from one business to the next lives here, not in code.
-client_name: Demo Client
-business_type: <e.g. college, restaurant, hostel, clinic>
-city: Hyderabad
-language: en
-timezone: Asia/Kolkata
+client:
+  name: Demo Client
+  business_type: SMB
+  city: Hyderabad
+  state: Telangana
+  timezone: Asia/Kolkata
+  currency: INR
+  primary_languages:
+    - Telugu
+    - Hindi
+    - English
+  data_dir: data
+
+leave:
+  balance_year: 2026
+  policies:
+      Casual:
+        annual_limit: 12
+        carry_forward_max: 0
+        sandwich_rule: true
+        max_consecutive: 3
+        notice_days: 2
+        requires_approval: true
+        half_day_allowed: true
+
+      Sick:
+        annual_limit: 10
+        carry_forward_max: 0
+        sandwich_rule: false
+        max_consecutive: 5
+        notice_days: 0
+        requires_approval: true
+        half_day_allowed: true
+
+      Earned:
+        annual_limit: 15
+        carry_forward_max: 30
+        sandwich_rule: true
+        max_consecutive: 15
+        notice_days: 7
+        requires_approval: true
+        half_day_allowed: true
+
+working_days:
+  days:
+    - Monday
+    - Tuesday
+    - Wednesday
+    - Thursday
+    - Friday
+  weekend_rule: all_saturdays_sundays_off
+  holidays_file: data/holidays.csv
+  holiday_state: Telangana
+
+approvals:
+  default_approver: manager
+  fallback_approver: HR
+  past_leave_approver: HR
+  hr_notification_numbers: []
+  human_approval_required:
+    - leave_request
+    - send_message
+
 contact_hours: "09:00-21:00"
-currency: INR
-# Actions that always need a human "yes" first
-needs_approval:
-  - send_message
