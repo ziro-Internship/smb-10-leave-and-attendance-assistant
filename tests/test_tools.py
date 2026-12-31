@@ -1,4 +1,3 @@
-
 import csv
 import json
 
@@ -8,6 +7,7 @@ import app.tools.leave_tools as leave_tools
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
+from datetime import date
 
 from app.graph import build_graph
 from app.tools.example_tool import lookup_record, send_message
@@ -18,6 +18,10 @@ from app.tools.business_tools import (
     get_attendance_summary,
 )
 
+class FixedDate(date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 12, 29)
 
 def test_lookup_finds_by_city():
     hits = json.loads(lookup_record.invoke({"query": "Hyderabad"}))
@@ -447,6 +451,7 @@ def test_check_leave_rules_calculates_days_in_python(
     monkeypatch, tmp_path
 ):
     setup_day11_test_data(monkeypatch, tmp_path)
+    monkeypatch.setattr(leave_tools, "date", FixedDate)
 
     result = leave_tools.check_leave_rules.invoke({
         "employee_id": "EMPTEST",
@@ -523,6 +528,7 @@ def test_leave_request_is_pending_before_approval(
     monkeypatch, tmp_path
 ):
     setup_day11_test_data(monkeypatch, tmp_path)
+    monkeypatch.setattr(leave_tools, "date", FixedDate)
 
     result = leave_tools.request_manager_approval.invoke({
         "employee_id": "EMPTEST",
