@@ -1,250 +1,343 @@
-
 # SMB-10 – Leave & Attendance Assistant
 
-> An AI-powered leave management assistant that helps small and medium-sized businesses simplify employee leave requests, leave balance checks, policy validation, and human approval.
+An AI-powered leave and attendance assistant designed to help small and medium-sized businesses manage employee leave requests, policy validation, approvals, and leave balances.
 
 Built as part of the **Ziro.digital 20-Day Agent Internship**.
 
-## Who uses it
+## 1. Problem Statement
 
-- **Employees:** Submit leave requests and check available leave balances.
-- **Team Managers:** Review, approve, or reject assigned employee leave requests.
-- **HR:** Handle policy exceptions and requests requiring HR approval.
+Many small and medium-sized businesses manage employee leave through registers, spreadsheets, and messaging applications. This creates several challenges:
 
-Small and medium-sized businesses often manage leave through registers and messaging applications. This can lead to manual work, communication gaps, tracking errors, and confusion during salary calculations.
+- Manual tracking of leave balances.
+- Difficulty checking leave policies consistently.
+- Overlapping or conflicting leave requests.
+- Delays in manager approvals.
+- Errors and disputes during monthly salary calculations.
 
-## What it does
+The SMB-10 Leave & Attendance Assistant addresses these problems through an AI-powered workflow that checks leave rules, routes requests to authorized approvers, and records leave only after the required human approval.
 
-- Check employee leave balances by leave type.
-- Validate leave requests against configured company policies.
-- Check leave dates, overlapping requests, holidays, notice periods, and policy limits.
-- Route leave requests to the appropriate approver.
-- Pause workflows until human approval is received.
-- Approve or reject pending requests.
-- Record approved leave and update employee leave balances.
-- Notify users through a Telegram bot.
+## 2. Key Features
 
-## How it works
+- Employee leave balance checks.
+- Leave policy validation.
+- Holiday and working-day checks.
+- Detection of overlapping leave requests.
+- Configurable leave policies and approval routing.
+- Human-in-the-loop manager and HR approval.
+- Leave recording and balance updates.
+- Employee, manager, and HR access controls.
+- Telegram-based employee and manager interactions.
+- Client-specific configuration for different businesses.
+- Langfuse tracing for monitoring agent execution.
 
-The agent uses a workflow-based approach with human-in-the-loop approval.
+## 3. Users
 
-1. An employee submits a leave request.
-2. The agent checks the employee's leave balance.
-3. Python-based validation checks leave rules, dates, and availability.
-4. The request is sent to the designated approver.
-5. The workflow pauses while awaiting a decision.
-6. If approved, the leave is recorded and the balance is updated.
-7. If rejected, the leave balance is not deducted and the employee is notified.
+| User | Capabilities |
+|---|---|
+| Employee | Submit leave requests and view personal leave information. |
+| Team Manager | Review and approve or reject authorized team requests. |
+| HR | Handle HR-routed requests and access authorized employee information. |
 
-**Workflow:**
+## 4. Architecture
 
-```text
-START
-  |
-Employee Request
-  |
-Check Leave Balance
-  |
-Validate Leave Rules
-  |
-Manager / HR Approval
-  |
-  +---- Approved ----> Record Leave
-  |                       |
-  |                  Update Balance
-  |                       |
-  |                      END
-  |
-  +---- Rejected ----> Notify Employee
-                          |
-                         END
+The application uses FastAPI, LangGraph, Python-based tools, and Telegram integration.
+
+### Architecture diagram
+
+```mermaid
+flowchart TD
+    A[Employee Telegram Message] --> B[FastAPI Telegram Webhook]
+    B --> C[Authenticate Telegram Identity]
+    C --> D[Map User to Employee ID]
+    D --> E[LangGraph Agent]
+
+    E --> F[Understand Leave Request]
+    F --> G[get_leave_balance]
+    G --> H[check_leave_rules]
+
+    H --> I{Python Policy Validation}
+    I -->|Invalid| J[Return Validation Result]
+    I -->|Valid| K[request_manager_approval]
+
+    K --> L[LangGraph Human Approval Interrupt]
+    L --> M[Send Telegram Approval Notification]
+
+    M --> N{Manager Decision}
+    N -->|Approve| O[Resume LangGraph Workflow]
+    N -->|Reject| P[Notify Employee of Rejection]
+
+    O --> Q[record_leave]
+    Q --> R[Update CSV Leave Records and Balance]
+    R --> S[Send Approval Confirmation]
+
+    J --> T[End]
+    P --> T
+    S --> T
 ```
 
-## Telegram Integration – Day 12
+### Important workflow details
 
-The project includes a Telegram bot integration using the Telegram Bot API and FastAPI webhook endpoint.
+- The LLM interprets employee messages and helps coordinate the workflow.
+- Leave policy validation and date calculations are performed by Python application tools, not delegated to the LLM prompt.
+- The workflow uses LangGraph's human-in-the-loop interrupt mechanism to wait for an approval decision.
+- The approval callback resumes the paused workflow.
+- `record_leave` executes after approval and updates the CSV-based leave records and balances.
+- Rejected requests are not recorded as approved leave.
+
+### Core leave management tools
+
+| Tool | Responsibility |
+|---|---|
+| `get_leave_balance` | Retrieves available employee leave balances. |
+| `check_leave_rules` | Validates leave requests against configured policies and dates. |
+| `request_manager_approval` | Routes valid requests to the appropriate approver and initiates human approval. |
+| `record_leave` | Records approved leave and updates the employee's balance. |
+
+Other tools support attendance summaries, holiday lookups, employee information, messaging, and leave history.
+
+## 5. Telegram Integration
+
+The project uses the Telegram Bot API with a FastAPI webhook.
 
 Telegram bot: [@LeaveFlowAssistantBot](https://t.me/LeaveFlowAssistantBot)
 
 Implemented capabilities:
 
-- Receive employee messages through a Telegram webhook.
-- Map registered Telegram accounts to employee IDs.
-- Pass the mapped employee identity into the agent workflow.
-- Send leave approval notifications with inline Approve and Reject buttons.
-- Process approval callbacks through the existing LangGraph approval workflow.
-- Verify incoming webhook requests using a Telegram webhook secret.
-- Ignore duplicate Telegram update IDs during the lifetime of the running server.
-- Protect the local `/chat` and `/approve` API endpoints with an API access key.
+- Receive employee messages through Telegram.
+- Map Telegram user identities to employee IDs.
+- Process employee leave requests.
+- Send manager approval notifications with inline Approve and Reject buttons.
+- Resume the LangGraph workflow after the manager's decision.
+- Send the final result to the employee.
 
-### Live integration verification
+### End-to-end verification
 
-A live Telegram end-to-end test was successfully completed on **25 December 2026** using a public HTTPS ngrok tunnel.
+A two-account Telegram workflow was tested:
 
-The test verified:
+1. An employee submitted a leave request.
+2. The request was validated against the leave rules.
+3. The designated manager received an approval notification.
+4. The manager selected Approve.
+5. The workflow resumed and recorded the approved leave.
+6. The employee's leave balance was updated.
+7. A confirmation was sent through Telegram.
 
-- Telegram message delivery to the FastAPI webhook.
-- Employee identity mapping to `EMP006`.
-- Leave request creation.
-- Manager approval through an inline Telegram button.
-- Successful leave recording and balance deduction.
-- Final approval response delivered through Telegram.
+The automated Telegram tests use mocked Telegram API calls. The live two-account workflow was also tested separately.
 
-The automated Telegram tests use mocked Telegram API calls. The live test is separate from the automated test suite.
+**Demo limitation:** The Telegram integration demonstrates the employee-to-manager approval flow. It should not be treated as a complete production identity-management or HR approval deployment. HR-routed requests require an appropriately configured HR Telegram account.
 
-### Important demo limitations
+## 6. Client Configuration
 
-The current Telegram configuration is a **single-account demonstration**. The same Telegram account is used to demonstrate the employee and manager sides of the workflow.
+Business-specific settings are maintained in:
 
-The configured demo represents the employee as `EMP006` and the manager as `EMP003`. This does not provide independent manager authentication or production-grade role separation.
+`config/client.yaml`
 
-HR-routed requests assigned to `EMP005` remain pending because a separate HR Telegram approval account has not been configured.
+The configuration supports:
 
-Duplicate update tracking is currently in memory. It resets when the server restarts and is not a persistent production idempotency mechanism.
+- Business name, location, timezone, and currency.
+- Supported employee languages.
+- Leave balance year.
+- Annual leave limits and carry-forward settings.
+- Sandwich leave rules.
+- Maximum consecutive leave days.
+- Advance notice requirements.
+- Working weekdays and weekend rules.
+- State-specific holiday calendars.
+- Default and fallback approvers.
 
-The ngrok URL used for the live test is temporary. A stable public HTTPS deployment is still required for production use.
+Supported weekend rules include:
 
-## Technology Stack
+- `all_saturdays_sundays_off`
+- `second_fourth_saturdays_off`
+- `all_saturdays_working`
 
-- Python
+### Second-client adoption test
+
+A second sample client, **Maharashtra Demo Services**, was created to verify the configuration-based adoption approach.
+
+Its separate datasets are maintained under:
+
+`data/client2/`
+
+The configuration swap verified the second client's business profile, data directory, holiday file, leave policies, and Saturday calendar settings without changing Python application code.
+
+The original Telangana configuration was restored after testing.
+
+Refer to [ADOPTION.md](ADOPTION.md) for the onboarding guide and documented swap-test results.
+
+## 7. Technology Stack
+
+- Python 3.12
 - LangChain
 - LangGraph
 - FastAPI
 - Pydantic
 - Telegram Bot API
 - HTTPX
-- CSV-based synthetic data for development and testing
+- Pandas and CSV-based synthetic datasets
 - Pytest
+- Langfuse
+- Docker and Docker Compose
 
-## Run it locally
+## 8. Quickstart Guide
 
-### 1. Python environment (Windows)
+### Prerequisites
 
-The virtual environment is maintained in the parent internship folder.
+- Python 3.12
+- Git
+- Docker Desktop (for Docker deployment)
+- Telegram bot credentials for Telegram integration
+- An API key for the configured LLM provider
 
-From the repository root, use its Python executable directly:
+### Clone the repository
 
-```cmd
-..\.venv\Scripts\python.exe
+```bash
+git clone https://github.com/ziro-Internship/smb-10-leave-and-attendance-assistant.git
+cd smb-10-leave-and-attendance-assistant
 ```
 
-### 2. Install dependencies
+### Install dependencies
+
+For Windows, if using the internship parent-folder virtual environment:
 
 ```cmd
 ..\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-### 3. Configure environment variables
+### Configure environment variables
 
-Create your local environment file:
+Create a local environment file from the example:
 
 ```cmd
 copy .env.example .env
 ```
 
-Configure the required values in `.env`.
+Configure the required credentials and model settings in `.env`.
 
 | Variable | Purpose |
 |---|---|
-| `LLM_MODEL` | LLM provider and model |
-| `GOOGLE_API_KEY` | Google model authentication, if used |
-| `OPENAI_API_KEY` | OpenAI model authentication, if used |
-| `GROQ_API_KEY` | Groq model authentication, if used |
-| `API_ACCESS_KEY` | Protects local `/chat` and `/approve` endpoints |
+| `LLM_MODEL` | Configured LLM provider and model |
+| `GROQ_API_KEY` | Groq authentication, if using Groq |
+| `GOOGLE_API_KEY` | Google authentication, if using Google models |
+| `OPENAI_API_KEY` | OpenAI authentication, if using OpenAI models |
+| `API_ACCESS_KEY` | Protects API chat and approval endpoints |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot authentication |
-| `TELEGRAM_WEBHOOK_SECRET` | Validates incoming Telegram webhook requests |
+| `TELEGRAM_WEBHOOK_SECRET` | Telegram webhook verification |
 | `TELEGRAM_EMPLOYEE_MAP` | Maps Telegram user IDs to employee IDs |
-| `MANAGER_CHAT_ID` | Telegram chat receiving demo approval notifications |
+| `MANAGER_CHAT_ID` | Configured manager notification destination |
 
-Keep all real credentials in `.env`. Never commit `.env`, API keys, bot tokens, webhook secrets, or real employee data.
+Only configure the credentials required by your selected integrations.
 
-### 4. Run the API
+**Security:** Never commit `.env`, API keys, Telegram tokens, webhook secrets, or private employee information. Use `.env.example` as the safe template.
+
+### Run locally
 
 ```cmd
 ..\.venv\Scripts\python.exe -m uvicorn app.api:app --reload
 ```
 
-The local API runs at:
+The API is available at:
 
-```text
-http://127.0.0.1:8000
-```
+- API: `http://127.0.0.1:8000`
+- Health: `http://127.0.0.1:8000/health`
+- Swagger documentation: `http://127.0.0.1:8000/docs`
 
-Health endpoint:
+The local `/chat` and `/approve` endpoints require the configured API access key.
 
-```text
-http://127.0.0.1:8000/health
-```
+Telegram webhook delivery requires a publicly accessible HTTPS endpoint.
 
-Interactive API documentation:
+### Synthetic data
 
-```text
-http://127.0.0.1:8000/docs
-```
+Synthetic datasets are included in the `data/` directory.
 
-The `/chat` and `/approve` endpoints require the `X-API-Key` request header. The Telegram webhook uses the `X-Telegram-Bot-Api-Secret-Token` header supplied by Telegram.
+The project uses CSV files for:
 
-A publicly accessible HTTPS endpoint is required for Telegram to deliver webhook updates.
+- `employees.csv`
+- `leave_policies.csv`
+- `leave_balances.csv`
+- `leave_requests.csv`
+- `attendance_records.csv`
+- `holidays.csv`
 
-## Tests and evaluations
+Client-specific datasets can be maintained in separate directories, as demonstrated by `data/client2/`.
 
-Run the complete test suite:
+### Docker deployment
 
-```cmd
-..\.venv\Scripts\python.exe -m pytest -q
-```
-
-Run the evaluation script:
-
-```cmd
-..\.venv\Scripts\python.exe evals/run_evals.py
-```
-
-The complete automated test suite passed **62 tests** at the Day 12 development checkpoint.
-
-The automated Telegram tests use mocked Telegram API calls. A separate live Telegram end-to-end test was also successfully completed, as described above.
-
-## Deployment
-
-Docker Compose deployment is planned for a later internship stage.
+Build and start the application:
 
 ```bash
 docker compose up --build
 ```
 
-- Live demo: To be added
-- Demo video: To be added
+Docker Compose provides the application deployment configuration and a named volume for local checkpoint persistence.
 
-## Repository Structure
+Stop the application:
 
-| Path | Purpose | Internship Day |
-|---|---|---|
-| `PROBLEM.md` | Users, problem, and user stories | 2 |
-| `DATA_SCHEMA.md` | Data tables and fields | 3 |
-| `scripts/generate_data.py`, `data/`, `DATA_CARD.md` | Synthetic data | 4 |
-| `DESIGN.md` | Graph design, state, tools, and approvals | 5 |
-| `app/tools/` and `tests/` | Agent tools and tests | 6–7 |
-| `app/prompts/`, `app/llm.py` | Prompts and model configuration | 8 |
-| `app/graph.py`, `app/state.py` | LangGraph agent workflow and state | 9–11 |
-| `app/api.py` | FastAPI endpoints and Telegram integration | 12 |
-| `EVALS.md`, `evals/` | Test conversations and evaluations | 14–15 |
-| `Dockerfile`, `docker-compose.yml` | Deployment | 16 |
-| `ADOPTION.md`, `config/client.yaml` | Adoption kit | 17 |
+```bash
+docker compose down
+```
 
-## Development and Security Rules
+## 9. Tests and Evaluations
 
-- Never commit `.env`, API keys, bot tokens, or webhook secrets.
-- Use synthetic employee and leave data for development and testing.
-- Employees must only access their own leave information.
-- Managers must only access authorized team requests.
-- Every leave request requires the appropriate human approval.
-- HR approval is required for policy exceptions.
-- Risky or important actions must wait for the required human approval.
-- Do not treat the single-account Telegram demo as production-grade manager authentication.
+Run the automated test suite:
 
-## Project Details
+```cmd
+..\.venv\Scripts\python.exe -m pytest -q
+```
+
+The original Telangana configuration was restored and the test suite completed with:
+
+**94 tests passed.**
+
+The second-client configuration swap was also tested. Some existing tests depend on the original Telegram employee fixtures and holiday data, so the full original test suite was not reported as passing under the Maharashtra configuration.
+
+Evaluation documentation is available in:
+
+- `EVALS.md`
+- `evals/`
+
+## 10. Deployment
+
+The application has been deployed using Docker to Render.
+
+- **Live application:** https://smb-10-leave-and-attendance-assistant.onrender.com
+- **API documentation:** https://smb-10-leave-and-attendance-assistant.onrender.com/docs
+- **Health endpoint:** https://smb-10-leave-and-attendance-assistant.onrender.com/health
+
+The Render free service may sleep after inactivity and its local filesystem is ephemeral. Do not assume CSV mutations or local checkpoint data will persist across restarts or redeployments.
+
+## 11. Repository Structure
+
+| Path | Purpose |
+|---|---|
+| `app/` | FastAPI application, LangGraph workflow, state, and tools |
+| `app/tools/` | Leave, attendance, holiday, and business tools |
+| `app/prompts/` | Agent prompts |
+| `config/client.yaml` | Active client configuration |
+| `data/` | Original synthetic client datasets |
+| `data/client2/` | Second-client sample datasets |
+| `tests/` | Automated tests |
+| `evals/` | Agent evaluation scenarios and reports |
+| `Dockerfile` | Container build configuration |
+| `docker-compose.yml` | Local Docker deployment |
+| `ADOPTION.md` | Client onboarding and swap-test documentation |
+| `EVALS.md` | Evaluation documentation |
+
+## 12. Security and Responsible Use
+
+- Keep client datasets separate.
+- Never commit credentials or secrets.
+- Use synthetic employee data for development and demonstrations.
+- Enforce employee and manager access restrictions.
+- Use trusted authenticated identities for employee operations.
+- Require human approval before recording approved leave.
+- Do not treat a demonstration messaging setup as production-grade identity management.
+
+## 13. Project Information
 
 - **Project ID:** SMB-10
+- **Project:** Leave & Attendance Assistant
 - **Category:** Small & Medium Businesses
-- **Agent:** Leave & Attendance Assistant
 - **Internship:** Ziro.digital 20-Day Agent Internship
+- **Messaging integration:** Telegram
+- **Workflow framework:** LangGraph
